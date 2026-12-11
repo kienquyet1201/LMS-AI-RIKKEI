@@ -1,0 +1,5 @@
+{
+  "manifestUrl": "https://api.github.com/repos/kienquyet1201/LMS-AI-RIKKEI/releases/latest",
+  "mandatoryByDefault": true,
+  "notes": "Tự động kiểm tra và bắt buộc cập nhật từ GitHub Releases của kienquyet1201/LMS-AI-RIKKEI."
+}

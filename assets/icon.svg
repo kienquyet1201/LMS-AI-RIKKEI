@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14141a" />
+      <stop offset="100%" stop-color="#09090b" />
+    </linearGradient>
+    <linearGradient id="redGrad" x1="20%" y1="15%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#dc2626" />
+      <stop offset="55%" stop-color="#b91c1c" />
+      <stop offset="100%" stop-color="#88131d" />
+    </linearGradient>
+    <linearGradient id="wingTopGrad" x1="10%" y1="5%" x2="90%" y2="95%">
+      <stop offset="0%" stop-color="#0ea5e9" />
+      <stop offset="55%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#0369a1" />
+    </linearGradient>
+    <linearGradient id="wingBotGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#bae6fd" />
+      <stop offset="55%" stop-color="#7dd3fc" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+    <linearGradient id="navyWedgeGrad" x1="20%" y1="10%" x2="85%" y2="90%">
+      <stop offset="0%" stop-color="#2e1d72" />
+      <stop offset="100%" stop-color="#170f42" />
+    </linearGradient>
+    <linearGradient id="sparkGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <!-- Dark Squircle Container -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bgGrad)" stroke="#27272a" stroke-width="6" />
+  <rect x="26" y="26" width="460" height="460" rx="102" fill="none" stroke="#ffffff" stroke-opacity="0.04" stroke-width="2" />
+
+  <!-- Subtle Radial Highlight -->
+  <circle cx="272" cy="242" r="175" fill="#dc2626" opacity="0.08" />
+
+  <!-- Crimson Circle (27NETTEAMxBI Core) -->
+  <circle cx="278" cy="240" r="134" fill="url(#redGrad)" />
+
+  <!-- Inner Deep-Indigo Wedge -->
+  <path d="M 148 228 Q 204 256 266 268 Q 282 326 296 364 Q 202 326 148 228 Z" fill="url(#navyWedgeGrad)" />
+
+  <!-- Lower Sky-Blue Crescent Wing -->
+  <path d="M 96 178 Q 160 288 380 426 Q 226 404 148 312 Q 112 254 96 178 Z" fill="url(#wingBotGrad)" stroke="#bae6fd" stroke-width="2.5" stroke-linejoin="round" />
+
+  <!-- Upper Vibrant Cyan-Blue Main Wing -->
+  <path d="M 124 84 Q 208 176 312 198 Q 372 308 438 416 Q 350 384 294 342 Q 282 292 264 268 Q 200 256 148 228 Q 124 160 124 84 Z" fill="url(#wingTopGrad)" stroke="#38bdf8" stroke-width="3" stroke-linejoin="round" />
+
+  <!-- Upper-Right Gemini AI 4-Point Spark -->
+  <path d="M 398 86 L 407 112 L 433 121 L 407 130 L 398 156 L 389 130 L 363 121 L 389 112 Z" fill="url(#sparkGrad)" />
+  <circle cx="430" cy="92" r="5" fill="#7dd3fc" opacity="0.9" />
+
+  <!-- Lower-Left 27 Badge Pill -->
+  <g transform="translate(52, 370)">
+    <rect x="0" y="0" width="96" height="72" rx="20" fill="#09090b" stroke="#38bdf8" stroke-width="4" />
+    <text x="48" y="51" text-anchor="middle" fill="#f4f4f5" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="42" font-weight="800" letter-spacing="-1">27</text>
+  </g>
+</svg>

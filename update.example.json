@@ -1,0 +1,13 @@
+{
+  "version": "1.7.1",
+  "mandatory": true,
+  "releaseDate": "2026-12-11",
+  "changelog": [
+    "Quét trình duyệt đang chạy ngầm qua Task Manager & tự kết nối cổng CDP",
+    "Validate Quiz đạt 100% mới qua bài",
+    "Hỗ trợ AI giải câu kéo thả Sắp xếp thành câu",
+    "Sửa lỗi kẹt bài học cũ khi chuyển Session / khóa học"
+  ],
+  "downloadUrl": "https://github.com/YOUR_USER/YOUR_REPO/releases/download/v1.7.1/Rikkei-LMS-AI-Portable.exe",
+  "sha256": ""
+}

@@ -1,0 +1,35 @@
+/**
+ * Rikkei LMS AI Desktop Companion (by 27NETTEAMxBI) — Preload Bridge
+ */
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('RikkeiDesktopAPI', {
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  setAlwaysOnTop: (flag) => ipcRenderer.invoke('window:set-top', flag),
+  refreshSystem: (opts) => ipcRenderer.invoke('system:refresh', opts),
+  launchChrome: (url) => ipcRenderer.invoke('chrome:launch', url),
+  listChromeTabs: (opts) => ipcRenderer.invoke('chrome:tabs', opts),
+  scanBrowserProcesses: () => ipcRenderer.invoke('chrome:scan-processes'),
+  evalInChromeTab: (wsUrl, expression) =>
+    ipcRenderer.invoke('chrome:eval', { wsUrl, expression }),
+  lmsFetch: (payload) => ipcRenderer.invoke('lms:fetch', payload),
+  getAppVersion: () => ipcRenderer.invoke('app:version'),
+  checkForUpdate: (overrideUrl) => ipcRenderer.invoke('update:check', overrideUrl),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  onUpdateAvailable: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('update:available', handler);
+    return () => ipcRenderer.removeListener('update:available', handler);
+  },
+  onUpdateProgress: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('update:progress', handler);
+    return () => ipcRenderer.removeListener('update:progress', handler);
+  },
+  listGeminiModels: (apiKey, forceRefresh = false) =>
+    ipcRenderer.invoke('gemini:list-models', { apiKey, forceRefresh }),
+  generateGemini: (payload) => ipcRenderer.invoke('gemini:generate', payload)
+});

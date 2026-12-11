@@ -1,0 +1,54 @@
+{
+  "name": "rikkei-lms-ai-desktop",
+  "productName": "Rikkei LMS AI Desktop",
+  "version": "1.7.0",
+  "description": "Công cụ Desktop gọn nhẹ điều khiển & hỗ trợ học tập trên Google Chrome cho Rikkei LMS (by 27NETTEAMxBI)",
+  "author": "27NETTEAMxBI",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win portable nsis"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "vn.27netteamxbi.rikkeilmsai",
+    "productName": "Rikkei LMS AI",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "update-config.json",
+      "renderer/**/*",
+      "assets/**/*"
+    ],
+    "win": {
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        },
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "portable": {
+      "artifactName": "Rikkei-LMS-AI-Portable.exe"
+    },
+    "nsis": {
+      "artifactName": "Rikkei-LMS-AI-Setup.exe",
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

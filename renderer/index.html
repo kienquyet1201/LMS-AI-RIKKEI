@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rikkei LMS AI — by 27NETTEAMxBI</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Compact Header -->
+    <header class="topbar">
+      <div class="topbar-brand">
+        <img class="brand-logo" src="../assets/icon.svg" alt="27NETTEAMxBI Logo" />
+        <span class="brand-name">Rikkei LMS AI</span>
+        <span class="brand-tag">27NETTEAMxBI</span>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-system-refresh" class="btn btn-secondary btn-sm" title="Làm mới kết nối Chrome, xóa cache model AI và đồng bộ lại hệ thống">↻ Cập nhật</button>
+        <button id="btn-pin" class="btn btn-secondary btn-sm" title="Ghim cửa sổ nổi lên trên Chrome">Ghim</button>
+        <button id="btn-theme" class="btn btn-secondary btn-sm" title="Đổi giao diện Sáng / Tối">Sáng/Tối</button>
+      </div>
+    </header>
+
+    <main class="main-body">
+      <!-- Chrome & Auth Connection Card -->
+      <div class="card">
+        <div class="card-head">
+          <span class="card-title">Google Chrome &amp; Phiên LMS</span>
+          <span id="chrome-status" class="pill pill-idle">Chưa kết nối</span>
+        </div>
+        <div class="row">
+          <button id="btn-launch-chrome" class="btn btn-primary btn-sm" style="flex:1;">Mở Chrome LMS</button>
+          <button id="btn-refresh-tabs" class="btn btn-secondary btn-sm" title="Quét lại tab Chrome & đồng bộ Token">↻ Đồng bộ</button>
+        </div>
+        <select id="chrome-tab-select" class="select mono">
+          <option value="">(Chưa có tab Chrome — bấm "Mở Chrome LMS")</option>
+        </select>
+      </div>
+
+      <!-- Collapsible Gemini Config -->
+      <details class="card config-details" id="config-details">
+        <summary class="card-head config-summary">
+          <span class="card-title">Cấu hình Google AI (Gemini)</span>
+          <span id="ai-status" class="pill pill-idle">Chưa có Key</span>
+        </summary>
+        <div class="config-inner">
+          <div class="row">
+            <input id="ai-key" class="input mono" type="password" placeholder="Dán Gemini API Key (AIza...)" />
+          </div>
+          <div class="row">
+            <select id="ai-model" class="select mono">
+              <option value="auto">Auto (Tự chọn)</option>
+              <option value="gemini-flash-lite-latest">gemini-flash-lite-latest</option>
+              <option value="gemini-flash-latest">gemini-flash-latest</option>
+              <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+            </select>
+            <button id="btn-refresh-models" class="btn btn-secondary btn-sm">↻ Model</button>
+          </div>
+          <div class="row">
+            <input id="manual-token" class="input mono" type="password" placeholder="Bearer Token (tự bắt từ Chrome — chỉ dán nếu cần)" />
+          </div>
+          <div class="row">
+            <input id="update-manifest-url" class="input mono" type="text" placeholder="URL update.json / GitHub Releases API (tự động cập nhật)" />
+          </div>
+        </div>
+      </details>
+
+      <!-- 4 Integrated Feature Tabs -->
+      <div class="tabs tabs-4">
+        <button class="tab-btn active" data-tab="auto">Tiến độ</button>
+        <button class="tab-btn" data-tab="quiz">Quiz lớp</button>
+        <button class="tab-btn" data-tab="summary">Tóm tắt</button>
+        <button class="tab-btn" data-tab="notes">Ghi chú</button>
+      </div>
+
+      <!-- TAB 1: TIẾN ĐỘ SESSION (AUTO BYPASS) -->
+      <section id="pane-auto" class="tab-pane active">
+        <div class="card">
+          <div class="row">
+            <input id="course-id" class="input mono" type="text" placeholder="Course ID (tự bắt từ Chrome)" />
+            <button id="btn-load-sessions" class="btn btn-secondary btn-sm">Tải Session</button>
+          </div>
+          <div class="row">
+            <select id="session-select" class="select">
+              <option value="__current__">Session hiện tại (chưa tải)</option>
+            </select>
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            <label class="check-row"><input id="skip-completed" type="checkbox" checked /><span>Bỏ qua đã xong</span></label>
+            <label class="check-row"><input id="skip-locked" type="checkbox" checked /><span>Bỏ qua bị khóa</span></label>
+            <div class="row" style="gap:4px;">
+              <span class="mono" style="color:var(--text-muted);">Delay:</span>
+              <input id="delay-ms" class="input mono" type="number" min="800" step="250" value="2500" style="width:68px;text-align:center;" />
+            </div>
+          </div>
+        </div>
+
+        <div id="lesson-list" class="scroll-area">
+          <div class="empty-state">Mở khóa học trên Chrome rồi nhấn <b>Tải Session</b> để xem danh sách bài học và chạy tự động (Open → Video → Bài đọc → Quiz).</div>
+        </div>
+
+        <div class="card">
+          <button id="btn-run-start" class="btn btn-primary btn-sm">Chạy tự động Session</button>
+          <div class="btn-grid-2">
+            <button id="btn-run-pause" class="btn btn-secondary btn-sm" disabled>Tạm dừng</button>
+            <button id="btn-run-stop" class="btn btn-danger btn-sm" disabled>Dừng hẳn</button>
+          </div>
+          <div class="progress-wrap">
+            <div class="progress-head">
+              <span id="progress-label">Sẵn sàng</span>
+              <span id="progress-pct" class="mono">0%</span>
+            </div>
+            <div class="progress-track"><div id="progress-bar" class="progress-bar"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: QUIZ LỚP (DOM VISION + API POST) -->
+      <section id="pane-quiz" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Quiz lớp (DOM có ảnh &amp; API POST)</span>
+            <span id="quiz-status" class="pill pill-idle">Chưa quét</span>
+          </div>
+
+          <div class="row">
+            <input id="quiz-session-id" class="input mono" type="text" placeholder="Quiz Session ID (tự bắt hoặc để trống)" />
+            <button id="btn-quiz-load-api" class="btn btn-secondary btn-sm">Tải API</button>
+            <button id="btn-quiz-scan" class="btn btn-secondary btn-sm">Quét DOM</button>
+          </div>
+
+          <div class="btn-grid-2">
+            <button id="btn-quiz-auto" class="btn btn-primary btn-sm">AI quét &amp; Tick Chrome</button>
+            <button id="btn-quiz-auto-api" class="btn btn-primary btn-sm">AI giải &amp; POST nộp</button>
+          </div>
+
+          <div class="row">
+            <button id="btn-quiz-solve" class="btn btn-secondary btn-sm" style="flex:1;" disabled>AI giải</button>
+            <button id="btn-quiz-apply" class="btn btn-secondary btn-sm" style="flex:1;" disabled>Tick Chrome</button>
+            <button id="btn-quiz-submit-api" class="btn btn-secondary btn-sm" style="flex:1;" disabled>POST nộp</button>
+          </div>
+
+          <label class="check-row">
+            <input id="quiz-autosubmit" type="checkbox" />
+            <span>Tự bấm nút "Nộp bài" trên Chrome sau khi tick DOM</span>
+          </label>
+
+          <div id="quiz-meta" class="meta-box" hidden></div>
+        </div>
+
+        <div id="quiz-list" class="scroll-area">
+          <div class="empty-state">
+            Mở bài Quiz trên Chrome: dùng <b>AI quét &amp; Tick Chrome</b> (hỗ trợ câu có hình ảnh) hoặc <b>AI giải &amp; POST nộp</b> để gửi thẳng lên API.
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: TÓM TẮT AI -->
+      <section id="pane-summary" class="tab-pane">
+        <div class="card">
+          <div class="card-head">
+            <span class="card-title">Tóm tắt trang Chrome hiện tại</span>
+            <span id="summary-status" class="pill pill-idle">Sẵn sàng</span>
+          </div>
+          <div class="btn-grid-2">
+            <button id="btn-summarize" class="btn btn-primary btn-sm">Tóm tắt trang này</button>
+            <button id="btn-copy-summary" class="btn btn-secondary btn-sm" disabled>Copy Markdown</button>
+          </div>
+          <button id="btn-save-to-notes" class="btn btn-secondary btn-sm" disabled>Lưu vào tab Ghi chú</button>
+        </div>
+
+        <div id="summary-output" class="scroll-area">
+          <div class="empty-state">Mở bài đọc hoặc bài học trên Chrome, rồi bấm <b>Tóm tắt trang này</b>.</div>
+        </div>
+      </section>
+
+      <!-- TAB 4: GHI CHÚ -->
+      <section id="pane-notes" class="tab-pane">
+        <div class="card notes-card">
+          <div class="card-head">
+            <span class="card-title">Ghi chú học tập (tự lưu)</span>
+            <button id="btn-export-notes" class="btn btn-secondary btn-sm">Tải .md</button>
+          </div>
+          <textarea
+            id="notes-editor"
+            class="notes-editor"
+            placeholder="Ghi chú bài học của bạn tại đây (hỗ trợ Markdown, tự động lưu cục bộ)..."
+          ></textarea>
+        </div>
+      </section>
+
+      <!-- Compact Console -->
+      <div class="console-box" id="console-box"></div>
+    </main>
+  </div>
+
+  <!-- Mandatory Update Blocking Overlay -->
+  <div id="update-overlay" class="update-overlay" hidden>
+    <div class="update-modal">
+      <div class="update-head">
+        <span class="update-badge" id="update-badge">BẮT BUỘC CẬP NHẬT</span>
+        <span class="mono" id="update-date" style="color:var(--text-muted);font-size:11px;"></span>
+      </div>
+      <h3 class="update-title" id="update-title">Có phiên bản mới</h3>
+      <div class="update-ver-row mono" id="update-ver-row">v1.7.0 → v1.7.1</div>
+      <div class="update-desc">
+        Ứng dụng yêu cầu cập nhật lên phiên bản mới nhất để tiếp tục sử dụng. Quá trình tải và cài đặt sẽ chạy ngầm và tự khởi động lại.
+      </div>
+      <ul class="update-changelog" id="update-changelog"></ul>
+      <div id="update-progress-wrap" class="progress-wrap" hidden>
+        <div class="progress-head">
+          <span id="update-progress-text">Đang chuẩn bị tải...</span>
+          <span id="update-progress-pct" class="mono">0%</span>
+        </div>
+        <div class="progress-track"><div id="update-progress-bar" class="progress-bar"></div></div>
+      </div>
+      <div class="update-actions">
+        <button id="btn-update-now" class="btn btn-primary" style="width:100%;">Cập nhật ngay</button>
+        <button id="btn-update-later" class="btn btn-secondary btn-sm" style="width:100%;" hidden>Để sau</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="session-runner.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
