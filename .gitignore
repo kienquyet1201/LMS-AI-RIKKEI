@@ -3,3 +3,7 @@ dist/
 dist-release/
 *.log
 .DS_Store
+db-config.json
+mysql-config.json
+.env
+.env.*

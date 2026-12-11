@@ -46,6 +46,29 @@
     btnRefreshModels: document.getElementById('btn-refresh-models'),
     manualToken: document.getElementById('manual-token'),
     updateManifestUrl: document.getElementById('update-manifest-url'),
+    userStrip: document.getElementById('user-strip'),
+    userDisplayName: document.getElementById('user-display-name'),
+    btnLogout: document.getElementById('btn-logout'),
+    authOverlay: document.getElementById('auth-overlay'),
+    authTabLogin: document.getElementById('auth-tab-login'),
+    authTabRegister: document.getElementById('auth-tab-register'),
+    authForm: document.getElementById('auth-form'),
+    authUsername: document.getElementById('auth-username'),
+    authFullname: document.getElementById('auth-fullname'),
+    authEmail: document.getElementById('auth-email'),
+    authPassword: document.getElementById('auth-password'),
+    authRememberRow: document.getElementById('auth-remember-row'),
+    authRemember: document.getElementById('auth-remember'),
+    authError: document.getElementById('auth-error'),
+    btnAuthSubmit: document.getElementById('btn-auth-submit'),
+    authDbDetails: document.getElementById('auth-db-details'),
+    dbHost: document.getElementById('db-host'),
+    dbPort: document.getElementById('db-port'),
+    dbUser: document.getElementById('db-user'),
+    dbPass: document.getElementById('db-pass'),
+    dbName: document.getElementById('db-name'),
+    btnDbTest: document.getElementById('btn-db-test'),
+    dbTestMsg: document.getElementById('db-test-msg'),
     updateOverlay: document.getElementById('update-overlay'),
     updateBadge: document.getElementById('update-badge'),
     updateDate: document.getElementById('update-date'),
@@ -892,6 +915,111 @@
   }
 
   // =========================================================================
+  // LOCAL MYSQL AUTH GATE
+  // =========================================================================
+  let authMode = 'login'; // 'login' | 'register'
+
+  const setAuthMode = (mode) => {
+    authMode = mode;
+    const isReg = mode === 'register';
+    el.authTabLogin.classList.toggle('active', !isReg);
+    el.authTabRegister.classList.toggle('active', isReg);
+    el.authFullname.hidden = !isReg;
+    el.authEmail.hidden = !isReg;
+    el.authRememberRow.hidden = isReg;
+    el.btnAuthSubmit.textContent = isReg ? 'Đăng ký & Đăng nhập' : 'Đăng nhập';
+    el.authError.hidden = true;
+  };
+
+  const applyLoggedInUser = (user) => {
+    if (user) {
+      el.authOverlay.hidden = true;
+      el.userStrip.hidden = false;
+      el.userDisplayName.textContent = user.fullName
+        ? `${user.fullName} (@${user.username})`
+        : `@${user.username}`;
+      log('OK', `Đã đăng nhập tài khoản @${user.username} (MySQL cục bộ).`);
+    } else {
+      el.userStrip.hidden = true;
+      el.authOverlay.hidden = false;
+    }
+  };
+
+  const readDbFormConfig = () => ({
+    host: el.dbHost.value.trim() || '127.0.0.1',
+    port: Number(el.dbPort.value) || 3306,
+    user: el.dbUser.value.trim() || 'root',
+    password: el.dbPass.value,
+    database: el.dbName.value.trim() || 'rikkei_lms_ai'
+  });
+
+  el.authTabLogin.addEventListener('click', () => setAuthMode('login'));
+  el.authTabRegister.addEventListener('click', () => setAuthMode('register'));
+
+  el.btnDbTest.addEventListener('click', async () => {
+    el.btnDbTest.disabled = true;
+    el.dbTestMsg.hidden = false;
+    el.dbTestMsg.className = 'auth-db-msg';
+    el.dbTestMsg.textContent = 'Đang kết nối MySQL & khởi tạo bảng...';
+    try {
+      const res = await api.authTestDb(readDbFormConfig());
+      if (res?.ok) {
+        el.dbTestMsg.className = 'auth-db-msg is-ok';
+        el.dbTestMsg.textContent = `Kết nối thành công MySQL (${res.host}/${res.database}) — hiện có ${res.totalUsers} tài khoản.`;
+      } else {
+        el.dbTestMsg.className = 'auth-db-msg is-err';
+        el.dbTestMsg.textContent = res?.error || 'Không kết nối được MySQL.';
+      }
+    } finally {
+      el.btnDbTest.disabled = false;
+    }
+  });
+
+  el.authForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    el.authError.hidden = true;
+    el.btnAuthSubmit.disabled = true;
+    const prevText = el.btnAuthSubmit.textContent;
+    el.btnAuthSubmit.textContent = 'Đang xác thực MySQL...';
+    try {
+      await api.authSaveConfig(readDbFormConfig());
+      const res =
+        authMode === 'register'
+          ? await api.authRegister({
+              username: el.authUsername.value.trim(),
+              fullName: el.authFullname.value.trim(),
+              email: el.authEmail.value.trim(),
+              password: el.authPassword.value
+            })
+          : await api.authLogin({
+              username: el.authUsername.value.trim(),
+              password: el.authPassword.value,
+              remember: el.authRemember.checked
+            });
+
+      if (res?.ok && res.user) {
+        el.authPassword.value = '';
+        applyLoggedInUser(res.user);
+      } else {
+        el.authError.hidden = false;
+        el.authError.textContent = res?.error || 'Xác thực thất bại.';
+        if (/mysql|kết nối/i.test(res?.error || '')) {
+          el.authDbDetails.open = true;
+        }
+      }
+    } finally {
+      el.btnAuthSubmit.disabled = false;
+      el.btnAuthSubmit.textContent = prevText;
+    }
+  });
+
+  el.btnLogout.addEventListener('click', async () => {
+    await api.authLogout();
+    applyLoggedInUser(null);
+    log('INFO', 'Đã đăng xuất tài khoản.');
+  });
+
+  // =========================================================================
   // MANDATORY UPDATE MODAL
   // =========================================================================
   const showUpdateModal = (info) => {
@@ -1200,6 +1328,32 @@
       el.aiModel.value = saved.geminiModel;
     }
     if (typeof saved.notes === 'string') el.notesEditor.value = saved.notes;
+
+    // Tải cấu hình MySQL & kiểm tra phiên đăng nhập cục bộ
+    try {
+      const dbCfg = await api.authGetConfig();
+      if (dbCfg) {
+        el.dbHost.value = dbCfg.host || '127.0.0.1';
+        el.dbPort.value = dbCfg.port || 3306;
+        el.dbUser.value = dbCfg.user || 'root';
+        el.dbPass.value = dbCfg.password || '';
+        el.dbName.value = dbCfg.database || 'rikkei_lms_ai';
+      }
+      const sess = await api.authSession();
+      if (sess?.ok && sess.user) {
+        applyLoggedInUser(sess.user);
+      } else {
+        applyLoggedInUser(null);
+        if (sess?.error) {
+          el.authError.hidden = false;
+          el.authError.textContent = sess.error;
+          el.authDbDetails.open = true;
+        }
+      }
+    } catch (_) {
+      applyLoggedInUser(null);
+    }
+
     updateAiPill();
     await refreshChromeTabs(true);
     setInterval(() => {

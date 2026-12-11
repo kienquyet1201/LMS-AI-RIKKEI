@@ -17,6 +17,13 @@ contextBridge.exposeInMainWorld('RikkeiDesktopAPI', {
     ipcRenderer.invoke('chrome:eval', { wsUrl, expression }),
   lmsFetch: (payload) => ipcRenderer.invoke('lms:fetch', payload),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
+  authGetConfig: () => ipcRenderer.invoke('auth:get-config'),
+  authSaveConfig: (cfg) => ipcRenderer.invoke('auth:save-config', cfg),
+  authTestDb: (cfg) => ipcRenderer.invoke('auth:test-db', cfg),
+  authSession: () => ipcRenderer.invoke('auth:session'),
+  authRegister: (payload) => ipcRenderer.invoke('auth:register', payload),
+  authLogin: (payload) => ipcRenderer.invoke('auth:login', payload),
+  authLogout: () => ipcRenderer.invoke('auth:logout'),
   checkForUpdate: (overrideUrl) => ipcRenderer.invoke('update:check', overrideUrl),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   onUpdateAvailable: (cb) => {

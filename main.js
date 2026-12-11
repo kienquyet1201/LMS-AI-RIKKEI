@@ -13,6 +13,15 @@ const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const WebSocket = require('ws');
+const { LocalMySqlAuth } = require('./db-auth');
+
+let localAuth = null;
+function getLocalAuth() {
+  if (!localAuth) {
+    localAuth = new LocalMySqlAuth(app.getPath('userData'));
+  }
+  return localAuth;
+}
 
 const DEFAULT_CDP_PORT = 9333;
 let activeCdpPort = DEFAULT_CDP_PORT;
@@ -648,11 +657,21 @@ function sendToRenderer(channel, payload) {
   } catch (_) {}
 }
 
+function getEffectiveVersion() {
+  const baseVer = app.getVersion();
+  const settings = readSettings();
+  const patchedVer = String(settings.appliedPatchVersion || '').trim();
+  if (patchedVer && compareSemver(patchedVer, baseVer) > 0) {
+    return patchedVer;
+  }
+  return baseVer;
+}
+
 async function checkForAppUpdate(overrideUrl = '') {
   const settings = readSettings();
   const cfg = readUpdateConfig();
   const manifestUrl = String(overrideUrl || settings.updateManifestUrl || cfg.manifestUrl || '').trim();
-  const currentVersion = app.getVersion();
+  const currentVersion = getEffectiveVersion();
 
   if (!manifestUrl) {
     return {
@@ -689,25 +708,33 @@ async function checkForAppUpdate(overrideUrl = '') {
     // Hỗ trợ cả định dạng update.json chuẩn VÀ GitHub Releases API (/releases/latest)
     let version = '';
     let downloadUrl = '';
+    let patchUrl = '';
     let changelog = [];
     let mandatory = cfg.mandatoryByDefault !== false;
     let releaseDate = '';
     let sha256 = '';
+    let forceFullExe = false;
 
     if (raw?.tag_name && Array.isArray(raw?.assets)) {
       version = String(raw.tag_name).replace(/^v/i, '').trim();
+      const patchAsset = raw.assets.find((a) => /^app-patch\.json$/i.test(a.name || ''));
       const exeAsset =
         raw.assets.find((a) => /portable.*\.exe$/i.test(a.name || '')) ||
         raw.assets.find((a) => /\.exe$/i.test(a.name || ''));
+      patchUrl = patchAsset?.browser_download_url || '';
       downloadUrl = exeAsset?.browser_download_url || '';
-      changelog = String(raw.body || '')
+      const bodyStr = String(raw.body || '');
+      forceFullExe = /\[FULL\]/i.test(bodyStr);
+      changelog = bodyStr
         .split(/\r?\n/)
         .map((l) => l.replace(/^[-*•]\s*/, '').trim())
         .filter(Boolean);
       releaseDate = String(raw.published_at || '').slice(0, 10);
     } else {
       version = String(raw?.version || '').replace(/^v/i, '').trim();
+      patchUrl = String(raw?.patchUrl || '').trim();
       downloadUrl = String(raw?.downloadUrl || raw?.url || '').trim();
+      forceFullExe = Boolean(raw?.fullUpdate);
       changelog = Array.isArray(raw?.changelog)
         ? raw.changelog.map(String).filter(Boolean)
         : raw?.changelog
@@ -718,8 +745,9 @@ async function checkForAppUpdate(overrideUrl = '') {
       sha256 = String(raw?.sha256 || '').trim().toLowerCase();
     }
 
-    if (!version || !downloadUrl) {
-      throw new Error('File manifest thiếu trường version hoặc downloadUrl.');
+    const useFastPatch = Boolean(patchUrl) && !forceFullExe;
+    if (!version || (!useFastPatch && !downloadUrl)) {
+      throw new Error('File manifest thiếu trường version hoặc downloadUrl/patchUrl.');
     }
 
     const hasUpdate = compareSemver(version, currentVersion) > 0;
@@ -731,6 +759,8 @@ async function checkForAppUpdate(overrideUrl = '') {
           releaseDate,
           changelog,
           downloadUrl,
+          patchUrl,
+          updateMode: useFastPatch ? 'FAST_PATCH' : 'FULL_EXE',
           sha256
         }
       : null;
@@ -757,14 +787,94 @@ async function checkForAppUpdate(overrideUrl = '') {
   }
 }
 
+async function applyFastPatchUpdate(info) {
+  sendToRenderer('update:progress', {
+    stage: 'downloading',
+    pct: 20,
+    text: `Đang tải bản vá siêu tốc v${info.version} (~50 KB)...`
+  });
+
+  const res = await fetchWithTimeout(
+    info.patchUrl,
+    {
+      method: 'GET',
+      headers: { 'User-Agent': `Rikkei-LMS-AI/${getEffectiveVersion()}` }
+    },
+    15000
+  );
+  if (!res.ok) throw new Error(`Tải bản vá thất bại (HTTP ${res.status})`);
+  const patch = await res.json();
+  const files = patch?.files;
+  if (!files || typeof files !== 'object' || !files['index.html']) {
+    throw new Error('Gói app-patch.json không hợp lệ (thiếu index.html).');
+  }
+
+  sendToRenderer('update:progress', {
+    stage: 'installing',
+    pct: 75,
+    text: `Đang áp dụng bản vá v${info.version}...`
+  });
+
+  const patchRoot = path.join(app.getPath('userData'), 'live-patch', `v${info.version}`);
+  fs.mkdirSync(patchRoot, { recursive: true });
+
+  for (const [relName, content] of Object.entries(files)) {
+    // Chống path traversal
+    const safeRel = path.normalize(String(relName)).replace(/^(\.\.(\/|\\|$))+/, '');
+    if (!safeRel || path.isAbsolute(safeRel)) continue;
+    const targetPath = path.join(patchRoot, safeRel);
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, String(content), 'utf8');
+  }
+
+  writeSettings({
+    appliedPatchVersion: info.version,
+    appliedPatchDir: patchRoot
+  });
+
+  sendToRenderer('update:progress', {
+    stage: 'installing',
+    pct: 100,
+    text: `Cập nhật xong v${info.version}! Đang nạp giao diện mới...`
+  });
+
+  latestUpdateInfo = null;
+  updateInProgress = false;
+
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    await mainWindow.webContents.session.clearCache().catch(() => {});
+    await mainWindow.loadFile(path.join(patchRoot, 'index.html'));
+  }
+  return { ok: true, fastPatched: true, version: info.version };
+}
+
 async function downloadAndInstallUpdate() {
   if (updateInProgress) return { ok: false, error: 'Đang tải bản cập nhật...' };
-  if (!latestUpdateInfo?.downloadUrl) {
+  if (!latestUpdateInfo) {
     return { ok: false, error: 'Không có thông tin bản cập nhật để tải.' };
   }
 
   updateInProgress = true;
   const info = latestUpdateInfo;
+
+  // ƯU TIÊN CHẾ ĐỘ SIÊU TỐC (Fast Delta Patch ~50KB, xong trong < 1 giây!)
+  if (info.updateMode === 'FAST_PATCH' && info.patchUrl) {
+    try {
+      return await applyFastPatchUpdate(info);
+    } catch (err) {
+      if (!info.downloadUrl) {
+        updateInProgress = false;
+        sendToRenderer('update:progress', { stage: 'error', pct: 0, text: `Lỗi bản vá: ${err.message}` });
+        return { ok: false, error: err.message };
+      }
+      // Nếu patch lỗi và có link .exe dự phòng -> tự chuyển sang tải .exe
+    }
+  }
+
+  if (!info.downloadUrl) {
+    updateInProgress = false;
+    return { ok: false, error: 'Không có đường dẫn tải bản cập nhật.' };
+  }
   const tempDir = path.join(os.tmpdir(), `rikkei-ai-update-${Date.now()}`);
   fs.mkdirSync(tempDir, { recursive: true });
   const downloadedPath = path.join(tempDir, `Rikkei-LMS-AI-${info.version}.exe`);
@@ -886,6 +996,14 @@ function resolveRendererEntry() {
   const candidates = [];
 
   const settings = readSettings();
+  // Ưu tiên bản vá siêu tốc OTA nếu phiên bản vá > phiên bản đóng gói
+  if (
+    settings.appliedPatchDir &&
+    settings.appliedPatchVersion &&
+    compareSemver(settings.appliedPatchVersion, app.getVersion()) > 0
+  ) {
+    candidates.push(path.join(settings.appliedPatchDir, 'index.html'));
+  }
   if (settings.liveRendererDir) {
     candidates.push(path.join(settings.liveRendererDir, 'index.html'));
   }
@@ -985,7 +1103,41 @@ ipcMain.handle('chrome:eval', (_event, { wsUrl, expression }) => evalInChromeTab
 
 ipcMain.handle('update:check', (_event, overrideUrl) => checkForAppUpdate(overrideUrl));
 ipcMain.handle('update:install', () => downloadAndInstallUpdate());
-ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('app:version', () => getEffectiveVersion());
+
+// Local MySQL Auth IPC
+ipcMain.handle('auth:get-config', () => getLocalAuth().getConfig());
+ipcMain.handle('auth:save-config', async (_event, cfg) => {
+  try {
+    const saved = await getLocalAuth().saveConfig(cfg);
+    return { ok: true, config: saved };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('auth:test-db', async (_event, cfg) => {
+  try {
+    return await getLocalAuth().testConnection(cfg);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('auth:session', () => getLocalAuth().restoreSession());
+ipcMain.handle('auth:register', async (_event, payload) => {
+  try {
+    return await getLocalAuth().register(payload || {});
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('auth:login', async (_event, payload) => {
+  try {
+    return await getLocalAuth().login(payload || {});
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+ipcMain.handle('auth:logout', () => getLocalAuth().logout());
 
 ipcMain.handle('lms:fetch', async (_event, { method = 'GET', url, headers = {}, body = null, timeoutMs = 20000 }) => {
   try {
