@@ -1,7 +1,7 @@
 {
   "name": "rikkei-lms-ai-desktop",
   "productName": "Rikkei LMS AI Desktop",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Công cụ Desktop gọn nhẹ điều khiển & hỗ trợ học tập trên Google Chrome cho Rikkei LMS (by 27NETTEAMxBI)",
   "author": "27NETTEAMxBI",
   "main": "main.js",

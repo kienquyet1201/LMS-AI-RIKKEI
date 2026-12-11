@@ -14,9 +14,14 @@ const crypto = require('crypto');
 const os = require('os');
 const WebSocket = require('ws');
 
-const DEFAULT_CDP_PORT = 9222;
+const DEFAULT_CDP_PORT = 9333;
 let activeCdpPort = DEFAULT_CDP_PORT;
 const LMS_HOME_URL = 'https://lms-student.rikkei.edu.vn';
+
+function getChromeProfileDir() {
+  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  return path.join(base, 'RikkeiLmsAiChrome');
+}
 
 const MODEL_CACHE_TTL_MS = 30 * 60 * 1000;
 const COOLDOWN_NOT_FOUND_MS = 5 * 60 * 1000;
@@ -108,7 +113,7 @@ function scanRunningBrowsersWin() {
 
           const portSet = new Set();
           const browserCounts = {};
-          const profileDirLower = path.join(app.getPath('userData'), 'chrome-lms-profile').toLowerCase();
+          const profileDirLower = getChromeProfileDir().toLowerCase();
           const staleProfilePids = [];
 
           for (const p of procs) {
@@ -126,6 +131,7 @@ function scanRunningBrowsersWin() {
 
           portSet.add(activeCdpPort || DEFAULT_CDP_PORT);
           portSet.add(DEFAULT_CDP_PORT);
+          portSet.add(9222);
 
           const lmsWindows = wins.filter((w) =>
             /rikkei|lms|học tập|khóa học|quiz/i.test(String(w?.MainWindowTitle || ''))
@@ -177,53 +183,55 @@ function findChromeExecutable() {
 }
 
 async function fetchCdpTabsOnPort(port) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 1800);
-  try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/list`, {
-      signal: controller.signal
-    });
-    if (!res.ok) return null;
-    const list = await res.json();
-    const pages = (Array.isArray(list) ? list : [])
-      .filter(
-        (t) =>
-          t.type === 'page' &&
-          t.webSocketDebuggerUrl &&
-          !String(t.url || '').startsWith('devtools://')
-      )
-      .map((t) => ({
-        id: t.id,
-        title: t.title || t.url || 'Tab Chrome',
-        url: t.url || '',
-        wsUrl: t.webSocketDebuggerUrl,
-        port,
-        isLms: /rikkei\.edu\.vn/i.test(t.url || '')
-      }))
-      .sort((a, b) => Number(b.isLms) - Number(a.isLms));
-    return pages;
-  } catch (_) {
-    return null;
-  } finally {
-    clearTimeout(timer);
+  for (const host of ['127.0.0.1', 'localhost']) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1600);
+    try {
+      const res = await fetch(`http://${host}:${port}/json/list`, {
+        signal: controller.signal
+      });
+      if (!res.ok) continue;
+      const list = await res.json();
+      const pages = (Array.isArray(list) ? list : [])
+        .filter(
+          (t) =>
+            t.type === 'page' &&
+            t.webSocketDebuggerUrl &&
+            !String(t.url || '').startsWith('devtools://')
+        )
+        .map((t) => ({
+          id: t.id,
+          title: t.title || t.url || 'Tab Chrome',
+          url: t.url || '',
+          wsUrl: t.webSocketDebuggerUrl,
+          port,
+          isLms: /rikkei\.edu\.vn/i.test(t.url || '')
+        }))
+        .sort((a, b) => Number(b.isLms) - Number(a.isLms));
+      if (pages.length > 0) return pages;
+    } catch (_) {
+    } finally {
+      clearTimeout(timer);
+    }
   }
+  return null;
 }
 
 async function listChromeTabs(includeProcessScan = true) {
   let browserScan = null;
-  let portsToCheck = [activeCdpPort || DEFAULT_CDP_PORT, DEFAULT_CDP_PORT];
+  let portsToCheck = [activeCdpPort || DEFAULT_CDP_PORT, DEFAULT_CDP_PORT, 9222];
 
   if (includeProcessScan) {
     browserScan = await scanRunningBrowsersWin();
     if (browserScan?.ports?.length) {
-      portsToCheck = browserScan.ports;
+      portsToCheck = [...browserScan.ports, DEFAULT_CDP_PORT, 9222];
     }
   }
 
   const uniquePorts = Array.from(new Set(portsToCheck));
   for (const port of uniquePorts) {
     const pages = await fetchCdpTabsOnPort(port);
-    if (Array.isArray(pages)) {
+    if (Array.isArray(pages) && pages.length > 0) {
       activeCdpPort = port;
       return { ok: true, port, tabs: pages, browserScan };
     }
@@ -275,16 +283,19 @@ async function launchChromeForLms(targetUrl = LMS_HOME_URL) {
     return { ok: false, error: 'Không tìm thấy Google Chrome hoặc Edge trên máy Windows này.' };
   }
 
-  const profileDir = path.join(app.getPath('userData'), 'chrome-lms-profile');
+  const profileDir = getChromeProfileDir();
   fs.mkdirSync(profileDir, { recursive: true });
 
   const child = spawn(
     exe,
     [
       `--remote-debugging-port=${DEFAULT_CDP_PORT}`,
+      '--remote-debugging-address=127.0.0.1',
+      '--remote-allow-origins=*',
       `--user-data-dir=${profileDir}`,
       '--no-first-run',
       '--no-default-browser-check',
+      '--new-window',
       targetUrl || LMS_HOME_URL
     ],
     {
@@ -294,14 +305,17 @@ async function launchChromeForLms(targetUrl = LMS_HOME_URL) {
   );
   child.unref();
 
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 20; i++) {
     await new Promise((r) => setTimeout(r, 500));
     const check = await listChromeTabs(false);
-    if (check.ok) {
+    if (check.ok && check.tabs.length > 0) {
       return { ok: true, alreadyRunning: false, executable: exe, port: check.port, tabs: check.tabs };
     }
   }
-  return { ok: true, alreadyRunning: false, executable: exe, port: DEFAULT_CDP_PORT, tabs: [] };
+  return {
+    ok: false,
+    error: `Đã mở Chrome nhưng cổng CDP (${DEFAULT_CDP_PORT}) chưa phản hồi sau 10 giây. Hãy đợi Chrome mở xong rồi bấm "↻ Đồng bộ".`
+  };
 }
 
 function evalInChromeTab(wsUrl, expression, timeoutMs = 30000) {
