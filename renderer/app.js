@@ -893,30 +893,111 @@
     if (!res.ok) throw new Error(res.error || 'Trợ lý AI tạm thời gặp lỗi.');
     if (res.usedModel) { state.usedModel = res.usedModel; updateAiPill(); }
 
+    const mapClassQuizAnswers = (targetQs, rawList) => {
+      const list = Array.isArray(rawList) ? rawList : [];
+      const outMap = {};
+      const usedIdx = new Set();
+      for (const q of targetQs) {
+        const validIds = new Set(q.options.map((o) => o.id));
+        let hitIdx = list.findIndex(
+          (a, idx) => !usedIdx.has(idx) && String(a?.questionId || a?.id || '').trim() === q.id
+        );
+        if (hitIdx < 0) {
+          hitIdx = list.findIndex((a, idx) => {
+            if (usedIdx.has(idx)) return false;
+            const numIdx = Number(a?.index ?? a?.questionIndex);
+            return (Number.isFinite(numIdx) && numIdx === q.index) || String(a?.questionId || '').trim() === String(q.index);
+          });
+        }
+        if (hitIdx < 0) continue;
+        usedIdx.add(hitIdx);
+        const found = list[hitIdx];
+        let picked = Array.isArray(found?.selectedOptionIds)
+          ? found.selectedOptionIds.map(String).filter((id) => validIds.has(id))
+          : [];
+        if (q.type === 'SINGLE_CHOICE' && picked.length > 1) picked = [picked[0]];
+        if (picked.length) outMap[q.id] = picked;
+      }
+      return outMap;
+    };
+
     const parsed = parseJsonLoose(res.text);
     const rawAnswers = Array.isArray(parsed) ? parsed : parsed?.answers || [];
-    const nextMap = {};
-    for (const q of questions) {
-      const validIds = new Set(q.options.map((o) => o.id));
-      const found = rawAnswers.find((a) => String(a?.questionId || '') === q.id);
-      let picked = Array.isArray(found?.selectedOptionIds)
-        ? found.selectedOptionIds.map(String).filter((id) => validIds.has(id))
-        : [];
-      if (q.type === 'SINGLE_CHOICE' && picked.length > 1) picked = [picked[0]];
-      if (picked.length) nextMap[q.id] = picked;
+    const nextMap = mapClassQuizAnswers(questions, rawAnswers);
+    let usedModel = res.usedModel || 'auto';
+    let wasCached = Boolean(res.cached);
+
+    // Nếu bị sót câu -> tự động bổ sung các câu thiếu trước khi áp dụng
+    const missingQs = questions.filter((q) => !nextMap[q.id]?.length);
+    if (missingQs.length > 0 && missingQs.length < questions.length) {
+      if (wasCached) {
+        api.invalidateAiCache?.(cacheKey).catch?.(() => {});
+        wasCached = false;
+      }
+      log('INFO', `Phát hiện thiếu ${missingQs.length} câu — đang tự động bổ sung...`);
+      const missingJsonQs = missingQs.map((q) => ({
+        index: q.index, questionId: q.id, type: q.type, question: q.content,
+        options: q.options.map((o) => ({ optionId: o.id, label: o.label, content: o.content }))
+      }));
+      const missingImgs = [];
+      for (const q of missingQs) {
+        (q.images || []).forEach((img, idx) => {
+          const m = String(img || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+          if (m) missingImgs.push({ text: `Ảnh #${idx + 1} của Câu ${q.index} (${q.id}):` }, { inline_data: { mime_type: m[1], data: m[2] } });
+        });
+        for (const o of q.options) {
+          (o.images || []).forEach((img, idx) => {
+            const m = String(img || '').match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+            if (m) missingImgs.push({ text: `Ảnh #${idx + 1} Đáp án ${o.label} (Câu ${q.index}, ${o.id}):` }, { inline_data: { mime_type: m[1], data: m[2] } });
+          });
+        }
+      }
+      const patchPrompt = [
+        'Bạn là chuyên gia giải trắc nghiệm trên Rikkei LMS. Hãy giải CHÍNH XÁC các câu hỏi bị thiếu dưới đây.',
+        'Giữ đúng nguyên chuỗi "index", "questionId" và "optionId".',
+        'Chỉ trả về JSON hợp lệ: {"answers":[{"index":1,"questionId":"...","reason":"...","selectedOptionIds":["..."]}]}',
+        `TIÊU ĐỀ: ${state.quizData.title || ''}`,
+        JSON.stringify(missingJsonQs, null, 2)
+      ].join('\n');
+      const patchRes = await api.generateGemini({
+        model: 'auto',
+        prompt: patchPrompt,
+        parts: missingImgs.length ? [{ text: patchPrompt }, ...missingImgs] : undefined,
+        temperature: 0.1,
+        cacheKey: '',
+        kind: 'class-quiz',
+        skipCache: true,
+        strongModel: true
+      });
+      if (patchRes?.ok) {
+        if (patchRes.usedModel) {
+          usedModel = patchRes.usedModel;
+          state.usedModel = usedModel;
+          updateAiPill();
+        }
+        try {
+          const pParsed = parseJsonLoose(patchRes.text);
+          const pArr = Array.isArray(pParsed) ? pParsed : pParsed?.answers || [];
+          Object.assign(nextMap, mapClassQuizAnswers(missingQs, pArr));
+        } catch (_) {}
+      }
     }
+
+    const canonicalAnswers = questions
+      .filter((q) => nextMap[q.id]?.length)
+      .map((q) => ({ index: q.index, questionId: q.id, selectedOptionIds: nextMap[q.id] }));
 
     state.selectedAnswers = nextMap;
     state.lastClassQuizSolve = {
       cacheKey,
-      responseText: res.text,
-      usedModel: res.usedModel || 'auto',
-      cached: Boolean(res.cached)
+      responseText: JSON.stringify({ answers: canonicalAnswers }),
+      usedModel,
+      cached: wasCached
     };
     renderQuiz();
     log(
       'OK',
-      res.cached
+      wasCached
         ? `Đã lấy đáp án chuẩn (${Object.keys(nextMap).length}/${questions.length} câu) từ dữ liệu dùng chung.`
         : `Trợ lý AI đã chọn ${Object.keys(nextMap).length}/${questions.length} câu.`
     );

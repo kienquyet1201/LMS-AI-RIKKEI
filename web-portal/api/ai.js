@@ -244,14 +244,14 @@ function coolDownKey(idx, ms) {
 function buildModelOrder(requested, kind = 'general', strongModel = false) {
   const clean = String(requested || 'auto').replace(/^models\//, '').trim();
   const envDefault = String(process.env.GEMINI_DEFAULT_MODEL || '').trim();
-  const isQuiz = kind === 'quiz' || kind === 'class-quiz';
-  const baseList = strongModel ? STRONG_RETRY_MODELS : isQuiz ? QUIZ_MODELS : FAST_MODELS;
+  const needsAccuracy = kind === 'quiz' || kind === 'class-quiz' || kind === 'reading';
+  const baseList = strongModel ? STRONG_RETRY_MODELS : needsAccuracy ? QUIZ_MODELS : FAST_MODELS;
   const ordered = [];
   const add = (m) => {
     if (m && m !== 'auto' && !ordered.includes(m)) ordered.push(m);
   };
   add(clean);
-  if (!isQuiz && !strongModel) add(envDefault);
+  if (!needsAccuracy && !strongModel) add(envDefault);
   for (const m of baseList) add(m);
   return ordered.slice(0, 5);
 }

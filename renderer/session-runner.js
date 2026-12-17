@@ -326,47 +326,203 @@
       }
     }
 
-    async _solveReadingAI(lessonId, lessonTitle, readingText, questions) {
+    _mapReadingAnswers(qList, rawArr) {
+      const list = Array.isArray(rawArr) ? rawArr : [];
+      const usedIdx = new Set();
+      const map = new Map();
+
+      const extractText = (item) => {
+        if (!item || typeof item !== 'object') return '';
+        const raw = item.textAnswer ?? item.answer ?? item.content ?? item.response ?? item.text ?? '';
+        return String(raw || '').trim();
+      };
+
+      // Pass 1: Khớp chính xác theo questionId
+      for (const q of qList) {
+        const hitIdx = list.findIndex(
+          (a, idx) => !usedIdx.has(idx) && String(a?.questionId || a?.id || '').trim() === q.questionId
+        );
+        if (hitIdx >= 0) {
+          const txt = extractText(list[hitIdx]);
+          usedIdx.add(hitIdx);
+          if (txt) map.set(q.questionId, txt);
+        }
+      }
+
+      // Pass 2: Khớp dự phòng theo số thứ tự index (phòng trường hợp AI gõ nhầm 1 ký tự trong ID)
+      for (const q of qList) {
+        if (map.has(q.questionId)) continue;
+        const hitIdx = list.findIndex((a, idx) => {
+          if (usedIdx.has(idx)) return false;
+          const qid = String(a?.questionId || a?.id || '').trim();
+          const numIdx = Number(a?.index ?? a?.questionIndex ?? a?.order);
+          return (Number.isFinite(numIdx) && numIdx === q.index) || qid === String(q.index);
+        });
+        if (hitIdx >= 0) {
+          const txt = extractText(list[hitIdx]);
+          usedIdx.add(hitIdx);
+          if (txt) map.set(q.questionId, txt);
+        }
+      }
+
+      // Pass 3: Khớp theo vị trí tương ứng nếu mảng trả về đủ số lượng câu
+      if (list.length === qList.length) {
+        qList.forEach((q, idx) => {
+          if (map.has(q.questionId) || usedIdx.has(idx)) return;
+          const txt = extractText(list[idx]);
+          if (txt) {
+            usedIdx.add(idx);
+            map.set(q.questionId, txt);
+          }
+        });
+      }
+
+      return map;
+    }
+
+    _isValidReadingAnswer(text) {
+      const clean = String(text || '').replace(/\s+/g, ' ').trim();
+      if (clean.length < 25) return false;
+      const words = clean.split(' ').filter(Boolean);
+      return words.length >= 6;
+    }
+
+    async _solveReadingAI(lessonId, lessonTitle, readingText, questions, solveOpts = {}) {
       const ai = this.getAiConfig();
-      const qList = questions.map((q, idx) => ({
-        index: idx + 1,
-        questionId: String(q._id || q.id || ''),
-        question: stripHtml(q.content || '', 2000)
-      })).filter((q) => q.questionId);
+      const skipCache = Boolean(solveOpts.skipCache);
+      const strongModel = Boolean(solveOpts.strongModel);
+      const feedbackById = solveOpts.feedbackById || null;
+
+      const qList = questions
+        .map((q, idx) => ({
+          index: idx + 1,
+          questionId: String(q._id || q.id || ''),
+          question: stripHtml(q.content || q.prompt || q.question || '', 2500)
+        }))
+        .filter((q) => q.questionId);
 
       const cacheKey = await hashCacheKey(
         'reading',
         `${lessonId}|${qList.map((q) => `${q.questionId}:${q.question}`).join('|')}`
       );
 
-      const prompt = [
-        'Bạn là trợ giảng Rikkei LMS. Trả lời chính xác, ngắn gọn bằng tiếng Việt cho các câu hỏi bài đọc dưới đây.',
-        'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","textAnswer":"..."}]}',
-        `TÊN BÀI: ${lessonTitle}`,
-        readingText ? `TÀI LIỆU:\n${readingText.slice(0, 18000)}` : '',
-        `CÂU HỎI:\n${JSON.stringify(qList, null, 2)}`
-      ].join('\n');
+      const buildReadingPrompt = (targetQs, isBackfill = false) => {
+        const enriched = targetQs.map((q) => {
+          const fb = feedbackById?.[q.questionId];
+          return fb ? { ...q, graderFeedback: fb } : q;
+        });
+        return [
+          'Bạn là trợ giảng Rikkei LMS. Hãy trả lời CHÍNH XÁC, ĐẦY ĐỦ Ý bằng tiếng Việt cho TẤT CẢ các câu hỏi bài đọc dưới đây dựa sát nội dung tài liệu.',
+          `BẮT BUỘC phải trả lời ĐỦ CẢ ${targetQs.length}/${targetQs.length} câu hỏi, tuyệt đối KHÔNG ĐƯỢC bỏ sót hay để trống bất kỳ câu nào.`,
+          'Mỗi câu trả lời cần rõ ràng, đủ ý (khoảng 3–6 câu hoặc liệt kê đầy đủ các thành phần/khối/vai trò theo yêu cầu câu hỏi, tối thiểu 40 từ) để đạt điểm cao (>= 85/100).',
+          isBackfill
+            ? 'LƯU Ý: Đây là các câu hỏi bị thiếu hoặc cần bổ sung chi tiết hơn — hãy tập trung trả lời thật đầy đủ, trực tiếp vào đúng trọng tâm câu hỏi.'
+            : '',
+          feedbackById
+            ? 'LƯU Ý: Lần chấm trước có câu chưa đạt điểm chuẩn. Hãy đọc kỹ trường "graderFeedback" (nếu có) và viết lại câu trả lời đầy đủ, bám sát tài liệu hơn.'
+            : '',
+          'Giữ nguyên chính xác "index" và "questionId" của từng câu.',
+          'Chỉ trả về JSON hợp lệ: {"answers":[{"index":1,"questionId":"...","textAnswer":"..."}]}',
+          `TÊN BÀI: ${lessonTitle}`,
+          readingText ? `TÀI LIỆU:\n${readingText.slice(0, 26000)}` : '',
+          `CÂU HỎI (${targetQs.length} câu):\n${JSON.stringify(enriched, null, 2)}`
+        ]
+          .filter(Boolean)
+          .join('\n');
+      };
 
       const res = await this.api.generateGemini({
         model: ai.model || 'auto',
-        prompt,
-        temperature: 0.2,
+        prompt: buildReadingPrompt(qList, false),
+        temperature: strongModel ? 0.25 : 0.2,
         cacheKey,
-        kind: 'reading'
+        kind: 'reading',
+        skipCache,
+        strongModel
       });
       if (!res.ok) throw new Error(res.error || 'Trợ lý AI gặp lỗi khi giải Bài đọc.');
       if (res.usedModel) this.onModelUsed(res.usedModel);
+
       const parsed = parseJsonLoose(res.text);
       const arr = Array.isArray(parsed) ? parsed : parsed?.answers || [];
-      const answers = arr
-        .map((a) => ({ questionId: String(a.questionId || a.id || ''), textAnswer: String(a.textAnswer || a.answer || '').trim() }))
+      const answerMap = this._mapReadingAnswers(qList, arr);
+      let usedModel = res.usedModel || 'auto';
+      let wasCached = Boolean(res.cached);
+
+      // Kiểm tra nghiêm ngặt: nếu bị sót câu hoặc câu trả lời quá ngắn -> tự động bổ sung trước khi nộp!
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const missingQs = qList.filter((q) => !this._isValidReadingAnswer(answerMap.get(q.questionId)));
+        if (!missingQs.length) break;
+
+        if (wasCached) {
+          this.api.invalidateAiCache?.(cacheKey).catch?.(() => {});
+          wasCached = false;
+        }
+
+        const missingNums = missingQs.map((q) => `Câu ${q.index}`).join(', ');
+        this.onLog(
+          'INFO',
+          `Bước 3 (Bài đọc): Phát hiện thiếu/ngắn ${missingQs.length} câu (${missingNums}) — đang tự bổ sung (lần ${attempt})...`
+        );
+
+        const patchRes = await this.api.generateGemini({
+          model: ai.model || 'auto',
+          prompt: buildReadingPrompt(missingQs, true),
+          temperature: 0.25,
+          cacheKey: '',
+          kind: 'reading',
+          skipCache: true,
+          strongModel: true
+        });
+        if (patchRes.ok) {
+          if (patchRes.usedModel) {
+            usedModel = patchRes.usedModel;
+            this.onModelUsed(patchRes.usedModel);
+          }
+          try {
+            const patchParsed = parseJsonLoose(patchRes.text);
+            const patchArr = Array.isArray(patchParsed) ? patchParsed : patchParsed?.answers || [];
+            const patchedMap = this._mapReadingAnswers(missingQs, patchArr);
+            for (const [qid, txt] of patchedMap.entries()) {
+              if (txt && (!answerMap.has(qid) || txt.length > String(answerMap.get(qid) || '').length)) {
+                answerMap.set(qid, txt);
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      const finalAnswers = qList
+        .map((q) => ({
+          questionId: q.questionId,
+          textAnswer: String(answerMap.get(q.questionId) || '').trim()
+        }))
         .filter((a) => a.questionId && a.textAnswer);
+
+      if (finalAnswers.length < qList.length) {
+        const stillMissing = qList
+          .filter((q) => !answerMap.get(q.questionId))
+          .map((q) => `Câu ${q.index}`)
+          .join(', ');
+        throw new Error(
+          `Trợ lý AI chưa hoàn thiện đủ câu trả lời (${finalAnswers.length}/${qList.length}, thiếu ${stillMissing}) — dừng nộp để tránh mất điểm.`
+        );
+      }
+
+      const canonicalRawText = JSON.stringify({
+        answers: qList.map((q) => ({
+          index: q.index,
+          questionId: q.questionId,
+          textAnswer: String(answerMap.get(q.questionId) || '').trim()
+        }))
+      });
+
       return {
-        answers,
-        rawText: res.text,
-        usedModel: res.usedModel || 'auto',
+        answers: finalAnswers,
+        rawText: canonicalRawText,
+        usedModel,
         cacheKey,
-        cached: Boolean(res.cached)
+        cached: wasCached
       };
     }
 
@@ -489,47 +645,114 @@
       const parsed = parseJsonLoose(res.text);
       const arr = Array.isArray(parsed) ? parsed : parsed?.answers || [];
 
-      const out = [];
-      for (const q of normQs) {
-        const found = arr.find((a) => String(a?.questionId || '') === q.questionId);
-        if (!found) continue;
-        if (q.isText) {
-          const txt = String(found.textAnswer || found.answer || '').trim();
-          if (txt) out.push({ questionId: q.questionId, selectedOptionIds: [], textAnswer: txt });
-          continue;
-        }
-        const valid = new Set(q.options.map((o) => o.optionId));
-        const rawIds = Array.isArray(found.selectedOptionIds)
-          ? found.selectedOptionIds
-          : Array.isArray(found.orderedOptionIds)
-            ? found.orderedOptionIds
-            : [];
-        let picked = rawIds.map(String).filter((id) => valid.has(id));
+      const extractQuizAnswers = (targetQs, rawList) => {
+        const list = Array.isArray(rawList) ? rawList : [];
+        const matched = new Map();
+        const usedIdx = new Set();
 
-        if (q.isOrdering) {
-          const seen = new Set();
-          const ordered = [];
-          for (const id of picked) {
-            if (!seen.has(id)) { seen.add(id); ordered.push(id); }
+        for (const q of targetQs) {
+          let hitIdx = list.findIndex(
+            (a, idx) => !usedIdx.has(idx) && String(a?.questionId || a?.id || '').trim() === q.questionId
+          );
+          if (hitIdx < 0) {
+            hitIdx = list.findIndex((a, idx) => {
+              if (usedIdx.has(idx)) return false;
+              const numIdx = Number(a?.index ?? a?.questionIndex);
+              return (Number.isFinite(numIdx) && numIdx === q.index) || String(a?.questionId || '').trim() === String(q.index);
+            });
           }
-          for (const o of q.options) {
-            if (!seen.has(o.optionId)) { seen.add(o.optionId); ordered.push(o.optionId); }
+          if (hitIdx < 0) continue;
+          const found = list[hitIdx];
+          usedIdx.add(hitIdx);
+
+          if (q.isText) {
+            const txt = String(found.textAnswer || found.answer || '').trim();
+            if (txt) matched.set(q.questionId, { questionId: q.questionId, selectedOptionIds: [], textAnswer: txt });
+            continue;
           }
-          picked = ordered;
-        } else if (q.type === 'SINGLE_CHOICE' && picked.length > 1) {
-          picked = [picked[0]];
+          const valid = new Set(q.options.map((o) => o.optionId));
+          const rawIds = Array.isArray(found.selectedOptionIds)
+            ? found.selectedOptionIds
+            : Array.isArray(found.orderedOptionIds)
+              ? found.orderedOptionIds
+              : [];
+          let picked = rawIds.map(String).filter((id) => valid.has(id));
+
+          if (q.isOrdering) {
+            const seen = new Set();
+            const ordered = [];
+            for (const id of picked) {
+              if (!seen.has(id)) { seen.add(id); ordered.push(id); }
+            }
+            for (const o of q.options) {
+              if (!seen.has(o.optionId)) { seen.add(o.optionId); ordered.push(o.optionId); }
+            }
+            picked = ordered;
+          } else if (q.type === 'SINGLE_CHOICE' && picked.length > 1) {
+            picked = [picked[0]];
+          }
+          if (picked.length) matched.set(q.questionId, { questionId: q.questionId, selectedOptionIds: picked });
         }
-        if (picked.length) out.push({ questionId: q.questionId, selectedOptionIds: picked });
+        return matched;
+      };
+
+      const matchedMap = extractQuizAnswers(normQs, arr);
+      let usedModel = res.usedModel || ai.model;
+      let wasCached = Boolean(res.cached);
+
+      // Nếu AI bỏ sót 1 vài câu -> tự động gọi bổ sung đúng các câu thiếu trước khi chốt
+      const missingQuizQs = normQs.filter((q) => !matchedMap.has(q.questionId));
+      if (missingQuizQs.length > 0 && missingQuizQs.length < normQs.length) {
+        if (wasCached) {
+          this.api.invalidateAiCache?.(cacheKey).catch?.(() => {});
+          wasCached = false;
+        }
+        this.onLog(
+          'INFO',
+          `Bước 4 (Quiz): Phát hiện thiếu ${missingQuizQs.length} câu — đang tự bổ sung để đảm bảo đủ ${normQs.length}/${normQs.length} câu...`
+        );
+        const backfillPrompt = [
+          'Bạn là chuyên gia giải trắc nghiệm trên Rikkei LMS. Hãy giải CHÍNH XÁC các câu hỏi bị thiếu dưới đây.',
+          'Giữ nguyên chính xác "index", "questionId" và "optionId".',
+          'Chỉ trả về JSON hợp lệ: {"answers":[{"index":1,"questionId":"...","reason":"...","selectedOptionIds":["..."],"textAnswer":""}]}',
+          `TIÊU ĐỀ: ${title}`,
+          readingText ? `TÀI LIỆU:\n${readingText.slice(0, 12000)}` : '',
+          `CÂU HỎI CẦN BỔ SUNG:\n${JSON.stringify(missingQuizQs.map(({ isOrdering, isText, ...rest }) => rest), null, 2)}`
+        ].filter(Boolean).join('\n');
+
+        const patchRes = await this.api.generateGemini({
+          model: ai.model || 'auto',
+          prompt: backfillPrompt,
+          temperature: 0.1,
+          cacheKey: '',
+          kind: 'quiz',
+          skipCache: true,
+          strongModel: true
+        });
+        if (patchRes.ok) {
+          if (patchRes.usedModel) {
+            usedModel = patchRes.usedModel;
+            this.onModelUsed(patchRes.usedModel);
+          }
+          try {
+            const pParsed = parseJsonLoose(patchRes.text);
+            const pArr = Array.isArray(pParsed) ? pParsed : pParsed?.answers || [];
+            const patched = extractQuizAnswers(missingQuizQs, pArr);
+            for (const [k, v] of patched.entries()) matchedMap.set(k, v);
+          } catch (_) {}
+        }
       }
+
+      const out = normQs.map((q) => matchedMap.get(q.questionId)).filter(Boolean);
       if (out.length < normQs.length) {
         throw new Error(`Trợ lý AI chỉ giải hợp lệ ${out.length}/${normQs.length} câu.`);
       }
       return {
         answers: out,
-        rawText: res.text,
-        usedModel: res.usedModel || ai.model,
+        rawText: JSON.stringify({ answers: out }),
+        usedModel,
         cacheKey,
-        cached: Boolean(res.cached)
+        cached: wasCached
       };
     }
 
@@ -742,29 +965,119 @@
               if (rQs.length > 0) {
                 if (lessonObj.reading?.htmlUrl) {
                   const htmlRes = await this.api.lmsFetch({ method: 'GET', url: lessonObj.reading.htmlUrl });
-                  if (htmlRes.ok && htmlRes.rawText) readingText = stripHtml(htmlRes.rawText, 20000);
+                  if (htmlRes.ok && htmlRes.rawText) readingText = stripHtml(htmlRes.rawText, 28000);
                 }
-                this.onLog('INFO', `Bước 3 (Bài đọc): Trợ lý AI đang xử lý ${rQs.length} câu tự luận...`);
+                if (!readingText) {
+                  const fallbackRaw =
+                    lessonObj.reading?.content ||
+                    lessonObj.reading?.markdown ||
+                    lessonObj.reading?.text ||
+                    '';
+                  if (fallbackRaw) readingText = stripHtml(fallbackRaw, 28000);
+                }
+                this.onLog('INFO', `Bước 3 (Bài đọc): Trợ lý AI đang xử lý đầy đủ ${rQs.length} câu tự luận...`);
                 solvedReading = await this._solveReadingAI(lesson.id, lesson.title, readingText, rQs);
                 readingAnswers = solvedReading.answers;
                 if (solvedReading.cached) {
                   this.onLog('OK', 'Bước 3 (Bài đọc): Đã dùng đáp án chuẩn từ dữ liệu dùng chung.');
                 }
               }
+
+              const extractReadingGrading = (resData) => {
+                const root = resData?.data || resData || {};
+                const rr = root?.progress?.components?.reading || root?.components?.reading || root?.reading || {};
+                const doneFlag = Boolean(rr.done || root.passed);
+                const avgScore = rr.averageScore ?? rr.score ?? root.averageScore ?? root.score ?? null;
+                const feedbackById = {};
+                const candidateArrays = [
+                  rr.questionResults,
+                  rr.answers,
+                  rr.grades,
+                  rr.results,
+                  root.questionResults,
+                  root.results,
+                  root.answers
+                ];
+                for (const arr of candidateArrays) {
+                  if (!Array.isArray(arr)) continue;
+                  for (const item of arr) {
+                    const qid = String(item?.questionId || item?.id || '').trim();
+                    if (!qid) continue;
+                    const qScore = Number(item?.score ?? item?.point ?? item?.points);
+                    const qFeedback = String(item?.feedback || item?.comment || item?.reason || item?.note || '').trim();
+                    if ((Number.isFinite(qScore) && qScore < 80) || qFeedback) {
+                      feedbackById[qid] = `${Number.isFinite(qScore) ? `Điểm cũ ${qScore}/100. ` : ''}${qFeedback}`.trim();
+                    }
+                  }
+                }
+                return { doneFlag, avgScore, feedbackById };
+              };
+
               const rRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/reading`, {
                 answers: readingAnswers
               });
               if (rRes.ok) {
-                const rr = rRes.data?.data?.progress?.components?.reading || rRes.data?.data?.components?.reading || {};
-                readingPassed = Boolean(rr.done);
-                this.onLog('OK', `Bước 3 (Bài đọc): Hoàn thành (${readingPassed ? 'Đạt' : 'Chưa đạt'})`);
-                if (readingPassed && solvedReading && !solvedReading.cached && solvedReading.rawText) {
-                  this.api.saveAiCache?.({
-                    cacheKey: solvedReading.cacheKey,
-                    kind: 'reading',
-                    responseText: solvedReading.rawText,
-                    usedModel: solvedReading.usedModel
-                  }).catch?.(() => {});
+                let { doneFlag, avgScore, feedbackById } = extractReadingGrading(rRes.data);
+                readingPassed = doneFlag;
+
+                if (readingPassed) {
+                  const scoreTxt = avgScore !== null && avgScore !== undefined ? ` — ${avgScore}/100` : '';
+                  this.onLog('OK', `Bước 3 (Bài đọc): Đạt${scoreTxt} (${readingAnswers.length}/${rQs.length} câu).`);
+                  if (solvedReading && !solvedReading.cached && solvedReading.rawText && readingAnswers.length === rQs.length) {
+                    this.api.saveAiCache?.({
+                      cacheKey: solvedReading.cacheKey,
+                      kind: 'reading',
+                      responseText: solvedReading.rawText,
+                      usedModel: solvedReading.usedModel
+                    }).catch?.(() => {});
+                  }
+                } else {
+                  const scoreTxt = avgScore !== null && avgScore !== undefined ? ` (${avgScore}/100)` : '';
+                  this.onLog('ERR', `Bước 3 (Bài đọc): Chưa đạt${scoreTxt} — đang tự động cải thiện câu trả lời và nộp lại...`);
+                  if (solvedReading?.cached) {
+                    this.api.invalidateAiCache?.(solvedReading.cacheKey).catch?.(() => {});
+                  }
+
+                  if (rQs.length > 0) {
+                    await this.delay(1500);
+                    const retrySolved = await this._solveReadingAI(lesson.id, lesson.title, readingText, rQs, {
+                      skipCache: true,
+                      strongModel: true,
+                      feedbackById: Object.keys(feedbackById).length ? feedbackById : null
+                    });
+                    const retryRes = await this.fetchApi(
+                      'POST',
+                      `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/reading`,
+                      { answers: retrySolved.answers }
+                    );
+                    if (retryRes.ok) {
+                      const retryGrade = extractReadingGrading(retryRes.data);
+                      readingPassed = retryGrade.doneFlag;
+                      const retryScoreTxt =
+                        retryGrade.avgScore !== null && retryGrade.avgScore !== undefined
+                          ? ` — ${retryGrade.avgScore}/100`
+                          : '';
+                      if (readingPassed) {
+                        this.onLog('OK', `Bước 3 (Bài đọc): Đạt sau khi cải thiện${retryScoreTxt}!`);
+                        if (retrySolved.rawText && retrySolved.answers.length === rQs.length) {
+                          this.api.saveAiCache?.({
+                            cacheKey: retrySolved.cacheKey,
+                            kind: 'reading',
+                            responseText: retrySolved.rawText,
+                            usedModel: retrySolved.usedModel
+                          }).catch?.(() => {});
+                        }
+                      } else {
+                        hadError = true;
+                        this.onLog('ERR', `Bước 3 (Bài đọc): Vẫn chưa đạt sau khi cải thiện${retryScoreTxt}.`);
+                      }
+                    } else {
+                      hadError = true;
+                      this.onLog('ERR', `Bước 3 (Bài đọc nộp lại): HTTP ${retryRes.status}`);
+                    }
+                  } else {
+                    hadError = true;
+                  }
                 }
               } else {
                 const rm = Array.isArray(rRes.data?.message) ? rRes.data.message.join('; ') : String(rRes.data?.message || '');
