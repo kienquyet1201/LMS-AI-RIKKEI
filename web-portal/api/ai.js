@@ -18,10 +18,10 @@ const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY |
 const BURST_LIMIT_PER_MIN = Math.max(5, Number(process.env.AI_BURST_PER_MINUTE) || 25);
 
 const DEFAULT_MODELS = [
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-flash',
   'gemini-flash-lite-latest',
   'gemini-flash-latest',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-2.0-flash',
   'gemini-2.0-flash-lite'
 ];
@@ -30,6 +30,8 @@ const DEFAULT_MODELS = [
 let rrCounter = Math.floor(Math.random() * 1000);
 const keyCooldown = new Map(); // keyIndex -> untilMs
 const userBurstWindow = new Map(); // userId -> number[] timestamps within 60s
+let lastProbeResult = null;
+let lastProbeAt = 0;
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -229,32 +231,54 @@ function normalizePartsForEndpoint(parts, prompt, isVertex) {
   });
 }
 
-async function callGeminiOnce({ apiKey, modelId, prompt, parts, temperature }) {
+function buildEndpointsForKey(apiKey, modelId) {
+  const m = encodeURIComponent(modelId);
+  const k = encodeURIComponent(apiKey);
   const isVertexKey = /^AQ\./.test(String(apiKey || '').trim());
-  const endpoint = isVertexKey
-    ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(
-        modelId
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-        modelId
-      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  if (isVertexKey) {
+    return [
+      {
+        name: 'aistudio-v1beta',
+        isVertex: false,
+        url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`
+      },
+      {
+        name: 'vertex-v1',
+        isVertex: true,
+        url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`
+      }
+    ];
+  }
+  return [
+    {
+      name: 'aistudio-v1beta',
+      isVertex: false,
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`
+    }
+  ];
+}
 
-  const requestParts = normalizePartsForEndpoint(parts, prompt, isVertexKey);
+async function callSingleEndpoint({ endpointObj, apiKey, modelId, prompt, parts, temperature, useJsonMime = true }) {
+  const requestParts = normalizePartsForEndpoint(parts, prompt, endpointObj.isVertex);
+  const genCfg = {
+    temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2,
+    maxOutputTokens: 8192
+  };
+  if (useJsonMime) genCfg.responseMimeType = 'application/json';
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 50000);
+  const timer = setTimeout(() => controller.abort(), 45000);
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetch(endpointObj.url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey
+      },
       signal: controller.signal,
       body: JSON.stringify({
         contents: [{ role: 'user', parts: requestParts }],
-        generationConfig: {
-          temperature: Number.isFinite(Number(temperature)) ? Number(temperature) : 0.2,
-          maxOutputTokens: 8192,
-          responseMimeType: 'application/json'
-        }
+        generationConfig: genCfg
       })
     });
 
@@ -270,26 +294,41 @@ async function callGeminiOnce({ apiKey, modelId, prompt, parts, temperature }) {
           ?.map((p) => p.text || '')
           .join('')
           .trim() || '';
-      if (text) return { ok: true, status: res.status, text, usedModel: modelId };
-      return { ok: false, status: res.status, kind: 'empty', error: 'Trợ lý AI trả về nội dung rỗng.' };
+      if (text) return { ok: true, status: res.status, text, usedModel: modelId, endpoint: endpointObj.name };
+      return { ok: false, status: res.status, kind: 'empty', endpoint: endpointObj.name, error: 'Empty response' };
     }
 
-    const msg = String(json?.error?.message || `HTTP ${res.status}`);
+    const msg = String(json?.error?.message || rawText.slice(0, 220) || `HTTP ${res.status}`);
     if (res.status === 429 || /RESOURCE_EXHAUSTED|quota|rate limit/i.test(msg)) {
-      return { ok: false, status: 429, kind: 'quota', error: msg };
+      return { ok: false, status: 429, kind: 'quota', endpoint: endpointObj.name, error: msg };
     }
-    if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(msg)) {
-      return { ok: false, status: res.status, kind: 'auth', error: msg };
+    if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+      return { ok: false, status: res.status, kind: 'auth', endpoint: endpointObj.name, error: msg };
     }
     if (res.status === 404) {
-      return { ok: false, status: 404, kind: 'not_found', error: msg };
+      return { ok: false, status: 404, kind: 'not_found', endpoint: endpointObj.name, error: msg };
     }
-    return { ok: false, status: res.status, kind: 'other', error: msg };
+    return { ok: false, status: res.status, kind: 'other', endpoint: endpointObj.name, error: msg };
   } catch (err) {
-    return { ok: false, status: 0, kind: 'network', error: err?.message || 'Timeout' };
+    return { ok: false, status: 0, kind: 'network', endpoint: endpointObj.name, error: err?.message || 'Timeout' };
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function callGeminiOnce({ apiKey, modelId, prompt, parts, temperature }) {
+  const endpoints = buildEndpointsForKey(apiKey, modelId);
+  let last = { ok: false, status: 0, kind: 'other', error: 'No endpoint' };
+  for (const ep of endpoints) {
+    let res = await callSingleEndpoint({ endpointObj: ep, apiKey, modelId, prompt, parts, temperature, useJsonMime: true });
+    if (!res.ok && res.status === 400 && /responseMimeType|mime/i.test(res.error || '')) {
+      res = await callSingleEndpoint({ endpointObj: ep, apiKey, modelId, prompt, parts, temperature, useJsonMime: false });
+    }
+    if (res.ok) return res;
+    last = res;
+    if (res.kind === 'quota') return res;
+  }
+  return last;
 }
 
 async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model }) {
@@ -307,7 +346,9 @@ async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model 
     if (!keyOrder.includes(idx)) keyOrder.push(idx);
   }
 
-  let lastErr = 'Hệ thống AI hiện đang bận, vui lòng thử lại sau ít giây.';
+  let lastErr = '';
+  let lastStatus = 0;
+  let lastEndpoint = '';
   let allQuota = true;
 
   for (const keyIdx of keyOrder) {
@@ -316,24 +357,29 @@ async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model 
       const res = await callGeminiOnce({ apiKey, modelId, prompt, parts, temperature });
       if (res.ok) {
         keyCooldown.delete(keyIdx);
-        return { ok: true, text: res.text, usedModel: res.usedModel };
+        return { ok: true, text: res.text, usedModel: res.usedModel, endpoint: res.endpoint };
       }
 
       lastErr = res.error || lastErr;
+      lastStatus = res.status || 0;
+      lastEndpoint = res.endpoint || '';
+      console.error(
+        `[ai-proxy] fail key#${keyIdx} ep=${lastEndpoint} model=${modelId} status=${lastStatus} kind=${res.kind} err=${String(lastErr).slice(0, 200)}`
+      );
+
       if (res.kind === 'auth') {
         allQuota = false;
-        coolDownKey(keyIdx, 10 * 60 * 1000);
-        break; // Khóa hỏng -> chuyển ngay sang khóa tiếp theo
+        coolDownKey(keyIdx, 5 * 60 * 1000);
+        break;
       }
       if (res.kind === 'quota') {
         coolDownKey(keyIdx, 60 * 1000);
-        // Nếu còn khóa khác thì xoay ngay sang khóa khác thay vì thử hết model trên khóa đang hết quota
         if (count > 1) break;
         continue;
       }
       allQuota = false;
       if (res.kind === 'not_found' || res.kind === 'empty') {
-        continue; // Thử model kế tiếp trên cùng khóa
+        continue;
       }
       if (res.status >= 500 || res.kind === 'network') {
         continue;
@@ -345,6 +391,7 @@ async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model 
   return {
     ok: false,
     status: allQuota ? 429 : 502,
+    diagnostic: { status: lastStatus, endpoint: lastEndpoint, detail: String(lastErr).slice(0, 220) },
     error: allQuota
       ? 'Hệ thống AI đang có nhiều lượt truy cập cùng lúc. Vui lòng thử lại sau khoảng 15–30 giây.'
       : 'Trợ lý AI tạm thời chưa phản hồi. Vui lòng thử lại sau ít giây.'
@@ -362,13 +409,33 @@ export async function OPTIONS() {
   });
 }
 
-export async function GET() {
+export async function GET(request) {
   const apiKeys = getApiKeyPool();
+  const url = new URL(request.url);
+  let probe = null;
+  if (url.searchParams.get('probe') === '1' && apiKeys.length > 0) {
+    if (lastProbeResult && Date.now() - lastProbeAt < 5 * 60 * 1000) {
+      probe = lastProbeResult;
+    } else {
+      const testRes = await generateWithKeyPool({
+        apiKeys,
+        prompt: 'Return JSON: {"pong":true}',
+        temperature: 0,
+        model: 'auto'
+      });
+      probe = testRes.ok
+        ? { ok: true, model: testRes.usedModel, endpoint: testRes.endpoint }
+        : { ok: false, diagnostic: testRes.diagnostic };
+      lastProbeResult = probe;
+      lastProbeAt = Date.now();
+    }
+  }
   return jsonResponse({
     ok: true,
     service: 'rikkei-lms-ai-central',
     ready: apiKeys.length > 0,
-    poolSize: apiKeys.length
+    poolSize: apiKeys.length,
+    ...(probe ? { probe } : {})
   });
 }
 
