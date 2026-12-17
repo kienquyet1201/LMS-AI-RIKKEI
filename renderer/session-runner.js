@@ -46,6 +46,7 @@
       this.onProgress = opts.onProgress || (() => {});
       this.onStateChange = opts.onStateChange || (() => {});
       this.onModelUsed = opts.onModelUsed || (() => {});
+      this.onSessionsUpdated = opts.onSessionsUpdated || (() => {});
 
       this.status = 'idle'; // idle | running | paused | stopping
       this._pauseResolvers = [];
@@ -154,6 +155,26 @@
       throw new Error('Request LMS thất bại.');
     }
 
+    _isProgressCompleted(p) {
+      if (!p || typeof p !== 'object') return false;
+      const st = String(p.status || '').toUpperCase();
+      return Boolean(
+        p.isCompleted ||
+        p.completed ||
+        p.completedAt ||
+        st === 'COMPLETED' ||
+        st === 'DONE' ||
+        Number(p.progress) === 100
+      );
+    }
+
+    _isProgressLocked(p) {
+      if (!p || typeof p !== 'object') return false;
+      if (this._isProgressCompleted(p)) return false;
+      const st = String(p.status || '').toUpperCase();
+      return Boolean(p.isLocked || p.locked || st === 'LOCKED' || p.canAccess === false);
+    }
+
     normalizeSessions(raw) {
       const root = raw?.data ?? raw;
       const list = Array.isArray(root) ? root : root?.sessions || root?.items || [];
@@ -161,24 +182,31 @@
 
       return list.map((s, sIdx) => {
         const sid = String(s.id ?? s._id ?? s.sessionId ?? `session-${sIdx + 1}`);
-        const sStatus = s.status || '';
-        const sLocked = Boolean(s.isLocked || s.locked || sStatus === 'LOCKED' || s.canAccess === false);
+        const sStatus = String(s.status || '');
+        const sLocked = Boolean(s.isLocked || s.locked || sStatus.toUpperCase() === 'LOCKED' || s.canAccess === false);
         const rawLessons = s.lessons || s.items || [];
         const lessons = Array.isArray(rawLessons)
           ? rawLessons
               .map((l, lIdx) => {
                 const lid = String(l.id ?? l._id ?? l.lessonId ?? '');
-                const lStatus = l.status || '';
+                const lStatus = String(l.status || '');
                 const comp = l.components || {};
-                const isCompleted = Boolean(
-                  l.isCompleted || l.completed || lStatus === 'COMPLETED' || lStatus === 'DONE' || l.progress === 100
-                );
+                const isCompleted = this._isProgressCompleted(l);
+                const isLocked =
+                  !isCompleted &&
+                  Boolean(
+                    l.isLocked ||
+                    l.locked ||
+                    lStatus.toUpperCase() === 'LOCKED' ||
+                    l.canAccess === false ||
+                    (sLocked && l.isLocked !== false && l.canAccess !== true)
+                  );
                 return {
                   id: lid,
                   sessionId: sid,
                   title: l.title || l.name || `Lesson ${lIdx + 1}`,
                   status: lStatus,
-                  isLocked: Boolean(l.isLocked || l.locked || lStatus === 'LOCKED' || l.canAccess === false),
+                  isLocked,
                   isCompleted,
                   quizId: String(l.quizId || l.quiz?.id || l.quiz?._id || ''),
                   components: {
@@ -201,9 +229,10 @@
       });
     }
 
-    async loadSessions(courseId) {
+    async loadSessions(courseId, opts = {}) {
+      const silent = Boolean(opts.silent);
       if (!courseId) throw new Error('Chưa có Course ID. Hãy mở khóa học trên Chrome hoặc nhập thủ công.');
-      this.onLog('INFO', `Đang tải danh sách Session khóa ${courseId}...`);
+      if (!silent) this.onLog('INFO', `Đang tải danh sách Session khóa ${courseId}...`);
 
       const [detailRes, sessionsRes] = await Promise.all([
         this.fetchApi('GET', `/v1/student/progress/courses/${encodeURIComponent(courseId)}/detail`, null, { maxRetries: 1 }),
@@ -220,8 +249,61 @@
       }
 
       const totalLessons = sessions.reduce((sum, s) => sum + s.lessons.length, 0);
-      this.onLog('OK', `Đã tải ${sessions.length} Session (${totalLessons} bài học).`);
+      if (!silent) this.onLog('OK', `Đã tải ${sessions.length} Session (${totalLessons} bài học).`);
       return sessions;
+    }
+
+    async _syncQueueFromServer(courseId, lessons, currentIndex, lockedSessionIds) {
+      if (!courseId) return { ok: false, unlockedNext: false };
+      try {
+        const freshSessions = await this.loadSessions(courseId, { silent: true });
+        if (!freshSessions.length) return { ok: false, unlockedNext: false };
+
+        const sessionById = new Map();
+        const lessonById = new Map();
+        for (const s of freshSessions) {
+          sessionById.set(s.id, s);
+          if (!s.isLocked) lockedSessionIds.delete(s.id);
+          for (const l of s.lessons) {
+            lessonById.set(l.id, l);
+          }
+        }
+
+        const nextTarget = lessons[currentIndex + 1] || null;
+        const nextWasLocked = Boolean(nextTarget?.isLocked);
+
+        for (let j = currentIndex; j < lessons.length; j++) {
+          const item = lessons[j];
+          const fresh = lessonById.get(item.id);
+          if (!fresh) continue;
+          item.isCompleted = fresh.isCompleted;
+          item.isLocked = fresh.isLocked;
+          item.status = fresh.status;
+          item.components = fresh.components;
+          if (fresh.quizId) item.quizId = fresh.quizId;
+          if (!fresh.isLocked && item.sessionId) {
+            lockedSessionIds.delete(item.sessionId);
+          }
+        }
+
+        try {
+          this.onSessionsUpdated(freshSessions);
+        } catch (_) {}
+
+        const unlockedNext = Boolean(nextTarget && nextWasLocked && !nextTarget.isLocked);
+        if (unlockedNext) {
+          const curSessionId = lessons[currentIndex]?.sessionId || '';
+          const nextSession = sessionById.get(nextTarget.sessionId);
+          if (nextTarget.sessionId && nextTarget.sessionId !== curSessionId && nextSession) {
+            this.onLog('OK', `Đã mở khóa Session tiếp theo ("${nextSession.title}") → "${nextTarget.title}".`);
+          } else {
+            this.onLog('OK', `Đã mở khóa bài tiếp theo: "${nextTarget.title}".`);
+          }
+        }
+        return { ok: true, unlockedNext, freshSessions };
+      } catch (_) {
+        return { ok: false, unlockedNext: false };
+      }
     }
 
     async _solveReadingAI(lessonTitle, readingText, questions) {
@@ -350,6 +432,7 @@
       const delayMs = Math.max(800, Number(opts.delayMs) || 2500);
       const skipCompleted = Boolean(opts.skipCompleted);
       const skipLocked = opts.skipLocked !== false;
+      const courseId = String(opts.courseId || '').trim();
 
       if (!lessons?.length) {
         this.onLog('ERR', 'Không có bài học nào để chạy.');
@@ -360,6 +443,7 @@
       const total = lessons.length;
       let done = 0, okCount = 0, skipCount = 0, errCount = 0;
       const lockedSessionIds = new Set();
+      let prevLessonJustCompleted = false;
 
       this.onLog('INFO', `Bắt đầu chạy tự động ${total} bài (delay ${delayMs}ms)...`);
       this.onProgress(0, total, `Đang khởi chạy ${total} bài...`);
@@ -378,11 +462,32 @@
             continue;
           }
 
+          let prefetchedProgRes = null;
           if (skipLocked && (lesson.isLocked || lockedSessionIds.has(lesson.sessionId))) {
-            skipCount++; done++;
-            this.onLog('INFO', `[${label}] "${lesson.title}" đang bị khóa — bỏ qua.`);
-            this.onProgress(done, total, `[${label}] Bị khóa`);
-            continue;
+            // Nếu bài ngay trước đó vừa hoàn thành, kiểm tra trực tiếp trạng thái bài này từ server trước khi bỏ qua
+            if (prevLessonJustCompleted) {
+              const liveCheck = await this.fetchApi(
+                'GET',
+                `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}`,
+                null,
+                { maxRetries: 1 }
+              );
+              const liveProg = liveCheck.ok ? (liveCheck.data?.data?.progress || liveCheck.data?.data || {}) : null;
+              if (liveCheck.ok && !this._isProgressLocked(liveProg)) {
+                prefetchedProgRes = liveCheck;
+                lesson.isLocked = false;
+                if (lesson.sessionId) lockedSessionIds.delete(lesson.sessionId);
+                this.onLog('OK', `[${label}] Server đã mở khóa "${lesson.title}" — tiếp tục chạy!`);
+              }
+            }
+
+            if (lesson.isLocked || lockedSessionIds.has(lesson.sessionId)) {
+              prevLessonJustCompleted = false;
+              skipCount++; done++;
+              this.onLog('INFO', `[${label}] "${lesson.title}" đang bị khóa — bỏ qua.`);
+              this.onProgress(done, total, `[${label}] Bị khóa`);
+              continue;
+            }
           }
 
           this.onLog('INFO', `--- [${label}] ${lesson.title} ---`);
@@ -392,21 +497,46 @@
           let readingText = '';
 
           // 0. Lấy chi tiết tiến độ bài học
-          const progRes = await this.fetchApi('GET', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}`);
+          const progRes =
+            prefetchedProgRes ||
+            (await this.fetchApi('GET', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}`));
           if (progRes.ok && progRes.data) {
             lessonProgress = progRes.data;
             const lObj = lessonProgress?.data?.lesson || {};
-            if (!quizId) quizId = String(lObj.quizId || lessonProgress?.data?.quizId || '');
+            if (!quizId) {
+              quizId = String(
+                lObj.quizId ||
+                lObj.quiz?.id ||
+                lObj.quiz?._id ||
+                lessonProgress?.data?.quizId ||
+                lessonProgress?.data?.quiz?.id ||
+                lessonProgress?.data?.quiz?._id ||
+                ''
+              );
+            }
+            if (skipCompleted && this._isProgressCompleted(lessonProgress?.data?.progress)) {
+              lesson.isCompleted = true;
+              prevLessonJustCompleted = true;
+              if (courseId) {
+                await this._syncQueueFromServer(courseId, lessons, i, lockedSessionIds);
+              }
+              skipCount++; done++;
+              this.onLog('INFO', `[${label}] "${lesson.title}" đã hoàn thành trên server — bỏ qua.`);
+              this.onProgress(done, total, `[${label}] Đã bỏ qua`);
+              continue;
+            }
           }
 
           // 1. Open Lesson
           const openRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/open`, {});
           if (openRes.ok) {
+            if (!lessonProgress && openRes.data) lessonProgress = openRes.data;
             this.onLog('OK', `Bước 1 (Open): HTTP ${openRes.status}`);
           } else {
             const msg = Array.isArray(openRes.data?.message) ? openRes.data.message.join('; ') : String(openRes.data?.message || '');
             if (openRes.status === 403 || /lock|khóa|chưa mở/i.test(msg)) {
               if (lesson.sessionId) lockedSessionIds.add(lesson.sessionId);
+              prevLessonJustCompleted = false;
               errCount++; done++;
               this.onLog('ERR', `Bước 1 (Open): Bị khóa (${msg || openRes.status}) — bỏ qua.`);
               this.onProgress(done, total, `[${label}] Bị khóa`);
@@ -423,7 +553,9 @@
 
           // 2. Video
           const progVideo = comps.video || {};
-          const noVideo = progVideo.present === false || lesson.components?.video?.present === false;
+          const noVideo =
+            progVideo.present === false ||
+            (progVideo.present === undefined && lesson.components?.video?.present === false);
           if (noVideo) {
             this.onLog('INFO', 'Bước 2 (Video): Không có video — bỏ qua.');
           } else if (progVideo.done) {
@@ -478,15 +610,19 @@
           // 3. Reading
           const progReading = comps.reading || {};
           const rQs = Array.isArray(lessonObj.reading?.questions) ? lessonObj.reading.questions : [];
+          const hasReadingAsset = Boolean(
+            lessonObj.reading?.htmlUrl ||
+            lessonObj.reading?.content ||
+            lessonObj.reading?.fileUrl ||
+            lessonObj.reading?.url ||
+            lessonObj.reading?.pdfUrl ||
+            lessonObj.reading?.markdown ||
+            rQs.length > 0
+          );
           const noReading =
             progReading.present === false ||
-            lesson.components?.reading?.present === false ||
-            (Boolean(lessonProgress?.data?.lesson) &&
-              !lessonObj.reading?.htmlUrl &&
-              !lessonObj.reading?.content &&
-              !lessonObj.reading?.fileUrl &&
-              rQs.length === 0 &&
-              progReading.present !== true);
+            (progReading.present === undefined && lesson.components?.reading?.present === false) ||
+            (Boolean(lessonProgress?.data?.lesson) && !hasReadingAsset && progReading.present !== true);
 
           let readingPassed = Boolean(progReading.done || noReading);
           if (noReading) {
@@ -585,11 +721,74 @@
             }
           }
 
+          // 5. Xác nhận hoàn thành bài học & đồng bộ mở khóa bài/session tiếp theo
+          let lessonCompleted = false;
+          const postProgRes = await this.fetchApi(
+            'GET',
+            `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}`,
+            null,
+            { maxRetries: 1 }
+          );
+          if (postProgRes.ok && postProgRes.data) {
+            const pObj = postProgRes.data?.data?.progress || postProgRes.data?.data || {};
+            const pComps = pObj.components || {};
+            lessonCompleted = this._isProgressCompleted(pObj);
+
+            const pendingParts = [];
+            if (pComps.video?.present === true && !pComps.video?.done) pendingParts.push('video');
+            if (pComps.reading?.present === true && !pComps.reading?.done) pendingParts.push('reading');
+            if (pComps.quiz?.present === true && !pComps.quiz?.done) pendingParts.push('quiz');
+
+            if (!lessonCompleted && pendingParts.length === 0) {
+              // Dự phòng nếu bài học cần gọi endpoint /complete riêng để chốt hoàn thành
+              const compRes = await this.fetchApi(
+                'POST',
+                `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/complete`,
+                {},
+                { maxRetries: 0 }
+              );
+              if (compRes.ok) {
+                const cp = compRes.data?.data?.progress || compRes.data?.data || {};
+                lessonCompleted = this._isProgressCompleted(cp) || true;
+                this.onLog('OK', `Bước 5 (Hoàn thành bài học): HTTP ${compRes.status} — đã xác nhận hoàn thành.`);
+              } else if (compRes.status !== 404 && compRes.status !== 405) {
+                const cm = Array.isArray(compRes.data?.message) ? compRes.data.message.join('; ') : String(compRes.data?.message || '');
+                this.onLog('INFO', `Bước 5 (Complete): HTTP ${compRes.status}${cm ? ` — ${cm}` : ''}`);
+              }
+            }
+
+            if (lessonCompleted) {
+              lesson.isCompleted = true;
+              this.onLog('OK', 'Bước 5 (Xác nhận): Đã hoàn thành bài học — đang đồng bộ mở khóa tiếp theo...');
+            } else if (pendingParts.length > 0) {
+              hadError = true;
+              this.onLog('ERR', `Bước 5 (Xác nhận): Bài học chưa hoàn thành trên server (chưa xong: ${pendingParts.join(', ')}).`);
+            }
+          }
+
+          prevLessonJustCompleted = lessonCompleted || !hadError;
+
+          // Đồng bộ lại trạng thái khóa/mở khóa của các bài & session tiếp theo từ server
+          if (courseId && prevLessonJustCompleted) {
+            const nextItem = lessons[i + 1] || null;
+            const nextWasLocked = Boolean(nextItem?.isLocked);
+            const syncRes = await this._syncQueueFromServer(courseId, lessons, i, lockedSessionIds);
+            // Nếu bài tiếp theo vẫn đang hiện khóa ngay sau khi bài này xong, đợi ngắn rồi kiểm tra lại 1 lần
+            if (nextItem && nextWasLocked && nextItem.isLocked && syncRes.ok) {
+              await this.delay(1200);
+              await this._syncQueueFromServer(courseId, lessons, i, lockedSessionIds);
+            }
+          }
+
           done++;
           if (hadError) errCount++;
           else okCount++;
           this.onProgress(done, total, `Xong ${done}/${total} bài`);
           if (i < total - 1) await this.delay(delayMs);
+        }
+
+        if (courseId) {
+          await this._syncQueueFromServer(courseId, lessons, total, lockedSessionIds);
         }
 
         this.onLog('OK', `Hoàn tất! Thành công: ${okCount} | Bỏ qua: ${skipCount} | Lỗi: ${errCount}`);

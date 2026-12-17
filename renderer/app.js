@@ -184,6 +184,12 @@
     onModelUsed: (m) => {
       state.usedModel = m;
       updateAiPill();
+    },
+    onSessionsUpdated: (freshSessions) => {
+      if (Array.isArray(freshSessions) && freshSessions.length) {
+        state.sessions = freshSessions;
+        renderSessions({ preserveChecks: true });
+      }
     }
   });
 
@@ -487,7 +493,14 @@
     return found ? found.lessons : [];
   };
 
-  const renderLessons = () => {
+  const renderLessons = (opts = {}) => {
+    const preserveChecks = Boolean(opts?.preserveChecks);
+    const prevChecks = new Map();
+    if (preserveChecks) {
+      el.lessonList.querySelectorAll('.lesson-chk').forEach((chk) => {
+        if (chk.dataset.id) prevChecks.set(chk.dataset.id, chk.checked);
+      });
+    }
     const lessons = getSelectedSessionLessons();
     if (!lessons.length) {
       el.lessonList.innerHTML =
@@ -498,9 +511,10 @@
       .map((l, idx) => {
         const badge = l.isCompleted ? 'Done' : l.isLocked ? 'Locked' : 'Pending';
         const cls = l.isCompleted ? 'pill-ok' : l.isLocked ? 'pill-err' : 'pill-info';
+        const isChecked = prevChecks.has(l.id) ? prevChecks.get(l.id) : true;
         return `
         <label class="lesson-row" title="${escapeHtml(l.title)}">
-          <input type="checkbox" class="lesson-chk" data-id="${escapeHtml(l.id)}" checked />
+          <input type="checkbox" class="lesson-chk" data-id="${escapeHtml(l.id)}" ${isChecked ? 'checked' : ''} />
           <span class="lesson-row-title">${idx + 1}. ${escapeHtml(l.title)}</span>
           <span class="pill ${cls}">${badge}</span>
         </label>
@@ -509,11 +523,11 @@
       .join('');
   };
 
-  const renderSessions = () => {
+  const renderSessions = (opts = {}) => {
     const prevSelected = el.sessionSelect.value || '__current__';
     if (!state.sessions.length) {
       el.sessionSelect.innerHTML = '<option value="__current__">Session hiện tại (chưa tải)</option>';
-      renderLessons();
+      renderLessons(opts);
       syncButtons();
       return;
     }
@@ -539,7 +553,7 @@
     } else {
       el.sessionSelect.value = '__current__';
     }
-    renderLessons();
+    renderLessons(opts);
     syncButtons();
   };
 
@@ -1250,19 +1264,27 @@
     }
   });
 
-  el.sessionSelect.addEventListener('change', renderLessons);
+  el.sessionSelect.addEventListener('change', () => renderLessons());
 
   el.btnRunStart.addEventListener('click', async () => {
     await syncMetaFromChrome(true);
+    const cid = el.courseId.value.trim() || state.courseId;
     const all = getSelectedSessionLessons();
     const checkedIds = new Set(Array.from(el.lessonList.querySelectorAll('.lesson-chk:checked')).map((c) => c.dataset.id));
     const selected = all.filter((l) => checkedIds.has(l.id));
     if (!selected.length) { log('ERR', 'Hãy chọn ít nhất 1 bài học.'); return; }
-    runner.runLessons(selected, {
+    await runner.runLessons(selected, {
+      courseId: cid,
       delayMs: Math.max(800, Number(el.delayMs.value) || 2500),
       skipCompleted: el.skipCompleted.checked,
       skipLocked: el.skipLocked.checked
     });
+    if (cid && getAuthToken()) {
+      try {
+        state.sessions = await runner.loadSessions(cid, { silent: true });
+        renderSessions({ preserveChecks: true });
+      } catch (_) {}
+    }
   });
 
   el.btnRunPause.addEventListener('click', () => {
