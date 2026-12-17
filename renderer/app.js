@@ -28,7 +28,9 @@
     selectedAnswers: {},
     usedModel: '',
     currentSummary: null,
-    busy: false
+    busy: false,
+    mandatoryUpdate: null,
+    lastUpdateCheckAt: 0
   };
 
   const el = {
@@ -1086,6 +1088,7 @@
 
   el.authForm.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!(await ensureUpdateAllowed(false))) return;
     el.authError.hidden = true;
     el.btnAuthSubmit.disabled = true;
     const prevText = el.btnAuthSubmit.textContent;
@@ -1141,6 +1144,12 @@
   // =========================================================================
   const showUpdateModal = (info) => {
     if (!info) return;
+    if (info.mandatory) {
+      state.mandatoryUpdate = info;
+      if (runner.isRunning()) {
+        runner.stop();
+      }
+    }
     if (state.pinned) setPinState(false);
     el.updateOverlay.hidden = false;
     el.updateBadge.textContent = info.mandatory ? 'BẮT BUỘC CẬP NHẬT' : 'BẢN CẬP NHẬT MỚI';
@@ -1157,8 +1166,31 @@
     el.updateProgressWrap.hidden = true;
   };
 
+  const ensureUpdateAllowed = async (forceCheck = false) => {
+    if (state.mandatoryUpdate) {
+      showUpdateModal(state.mandatoryUpdate);
+      return false;
+    }
+    if (!forceCheck && Date.now() - state.lastUpdateCheckAt < 45000) {
+      return true;
+    }
+    try {
+      const checkRes = await api.checkForUpdate(el.updateManifestUrl.value.trim());
+      if (checkRes?.ok) {
+        state.lastUpdateCheckAt = Date.now();
+      }
+      if (checkRes?.hasUpdate && checkRes.update) {
+        showUpdateModal(checkRes.update);
+        if (checkRes.update.mandatory) return false;
+      }
+    } catch (_) {}
+    return !state.mandatoryUpdate;
+  };
+
   if (api.onUpdateAvailable) {
     api.onUpdateAvailable((info) => {
+      if (!info) return;
+      state.lastUpdateCheckAt = Date.now();
       log('INFO', `Phát hiện bản cập nhật mới v${info.version}${info.mandatory ? ' (Bắt buộc)' : ''}.`);
       showUpdateModal(info);
     });
@@ -1194,8 +1226,16 @@
   });
 
   el.btnUpdateLater.addEventListener('click', () => {
+    if (state.mandatoryUpdate) return;
     el.updateOverlay.hidden = true;
   });
+
+  document.addEventListener('keydown', (e) => {
+    if (state.mandatoryUpdate && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 
   // =========================================================================
   // EVENTS
@@ -1307,9 +1347,10 @@
 
   // Tab 1: Session Auto-Runner events
   el.btnLoadSessions.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     await syncMetaFromChrome(true);
     const cid = el.courseId.value.trim() || state.courseId;
-    if (!cid) { log('ERR', 'Chưa có Course ID. Hãy mở trang khóa học trên Chrome hoặc nhập thủ công.'); return; }
+    if (!cid) { log('ERR', 'Chưa có mã khóa học. Hãy mở trang khóa học trên Chrome hoặc nhập thủ công.'); return; }
     el.btnLoadSessions.disabled = true;
     try {
       state.sessions = await runner.loadSessions(cid);
@@ -1324,6 +1365,7 @@
   el.sessionSelect.addEventListener('change', () => renderLessons());
 
   el.btnRunStart.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     await syncMetaFromChrome(true);
     const cid = el.courseId.value.trim() || state.courseId;
     const all = getSelectedSessionLessons();
@@ -1353,36 +1395,44 @@
 
   // Tab 2: Quiz events
   el.btnQuizLoadApi.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
-    try { await loadQuizApi(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi API'); log('ERR', err.message); } finally { setBusy(false); }
+    try { await loadQuizApi(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi tải đề'); log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizScan.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
     try { await scanQuizDom(); } catch (err) { log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizSolve.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
     try { await solveCurrentQuizAI(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi AI'); log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizApply.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
-    try { await applyQuizToChrome(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi tick'); log('ERR', err.message); } finally { setBusy(false); }
+    try { await applyQuizToChrome(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi chọn đáp án'); log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizSubmitApi.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
-    try { await submitQuizApi(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi POST'); log('ERR', err.message); } finally { setBusy(false); }
+    try { await submitQuizApi(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi nộp bài'); log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizAuto.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
     try { await scanQuizDom(); await solveCurrentQuizAI(); await applyQuizToChrome(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi'); log('ERR', err.message); } finally { setBusy(false); }
   });
   el.btnQuizAutoApi.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
     try { await loadQuizApi(); await solveCurrentQuizAI(); await submitQuizApi(); } catch (err) { setPill(el.quizStatus, 'err', 'Lỗi'); log('ERR', err.message); } finally { setBusy(false); }
   });
 
   // Tab 3 & 4: Summary & Notes
   el.btnSummarize.addEventListener('click', async () => {
+    if (!(await ensureUpdateAllowed(false))) return;
     setBusy(true);
     setPill(el.summaryStatus, 'info', 'Đang đọc Chrome...');
     try {
@@ -1480,7 +1530,10 @@
     }
     if (typeof saved.notes === 'string') el.notesEditor.value = saved.notes;
 
-    // Tải cấu hình Supabase & kiểm tra phiên đăng nhập
+    // Kiểm tra bắt buộc cập nhật NGAY khi mở ứng dụng (chặn sử dụng nếu có bản mới)
+    const allowedToContinue = await ensureUpdateAllowed(true);
+
+    // Tải cấu hình tài khoản & kiểm tra phiên đăng nhập
     try {
       const sbCfg = await api.authGetConfig();
       if (sbCfg) {
@@ -1506,9 +1559,11 @@
     }
 
     updateAiPill();
-    await refreshChromeTabs(true);
+    if (allowedToContinue) {
+      await refreshChromeTabs(true);
+    }
     setInterval(() => {
-      if (!state.busy && !runner.isRunning()) refreshChromeTabs(true);
+      if (!state.mandatoryUpdate && !state.busy && !runner.isRunning()) refreshChromeTabs(true);
     }, 5000);
     log('INFO', 'Rikkei LMS AI (by 27NETTEAMxBI) đã sẵn sàng — đầy đủ Tiến độ + Quiz lớp + Tóm tắt + Ghi chú.');
   })();

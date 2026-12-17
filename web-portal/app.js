@@ -238,7 +238,7 @@
     const apiUrl = CFG.githubReleasesApi;
     if (!apiUrl) return;
     try {
-      const res = await fetchJson(apiUrl, { headers: { Accept: 'application/vnd.github+json' } });
+      const res = await fetchJson(apiUrl, { headers: { Accept: 'application/json' } });
       if (!res.ok || !res.data?.tag_name) return;
       const tag = res.data.tag_name;
       const assets = res.data.assets || [];
@@ -265,7 +265,7 @@
       el.btnDownloadMember.textContent = `⬇ Tải ${assetName} (${tag})`;
       el.releaseMetaText.textContent = `Bản mới nhất: ${tag} (${isMsi ? 'Windows Installer .msi' : assetName})${mb ? ` • ${mb}` : ''}${dateStr ? ` • ${dateStr}` : ''}`;
     } catch (_) {
-      el.releaseMetaText.textContent = 'Sẵn sàng tải bộ cài Windows (.msi) từ GitHub Releases.';
+      el.releaseMetaText.textContent = 'Sẵn sàng tải bộ cài Windows (.msi) mới nhất.';
     }
   }
 
@@ -277,12 +277,12 @@
     const url = normalizeSupabaseUrl(el.cfgSbUrl.value);
     const key = el.cfgSbKey.value.trim();
     if (!url || !key) {
-      showAlert('err', 'Hãy nhập đầy đủ Supabase URL và Publishable Key.');
+      showAlert('err', 'Hãy nhập đầy đủ địa chỉ máy chủ và khóa kết nối.');
       return;
     }
     localStorage.setItem(OVERRIDE_KEY, JSON.stringify({ url, key }));
     el.cfgSbUrl.value = url;
-    showAlert('ok', `Đã lưu cấu hình Supabase (${url}). Bạn có thể đăng ký/đăng nhập ngay!`);
+    showAlert('ok', 'Đã lưu cấu hình máy chủ. Bạn có thể đăng ký/đăng nhập ngay!');
   });
 
   el.authForm.addEventListener('submit', async (e) => {
@@ -292,7 +292,7 @@
     const sbCfg = getSupabaseConfig();
     if (!sbCfg.url || !sbCfg.key) {
       el.sbConfigBox.open = true;
-      showAlert('err', 'Chưa cấu hình Supabase URL & Publishable Key (mở mục ⚙ Cấu hình Supabase bên dưới hoặc điền vào config.js).');
+      showAlert('err', 'Chưa cấu hình kết nối máy chủ.');
       return;
     }
 
@@ -369,7 +369,7 @@
     } catch (err) {
       const msg = err?.message || 'Xác thực thất bại.';
       if (/failed to fetch|networkerror|load failed/i.test(msg)) {
-        showAlert('err', `Không kết nối được tới ${sbCfg.url} (sai Project URL hoặc mất mạng). Hãy kiểm tra lại đúng Project URL trong Supabase → Settings → Data API.`);
+        showAlert('err', 'Không kết nối được tới máy chủ. Vui lòng kiểm tra lại kết nối mạng và thử lại.');
       } else {
         showAlert('err', msg);
       }

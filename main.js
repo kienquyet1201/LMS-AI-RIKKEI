@@ -764,15 +764,76 @@ async function handleGeminiGenerate({ model, prompt, parts, temperature = 0.2, c
 // =========================================================================
 let latestUpdateInfo = null;
 let updateInProgress = false;
+let mandatoryUpdateBlocking = false;
+let lastUpdateCheckAt = 0;
+let updateCheckInFlight = null;
+let updateCheckTimer = null;
+let updateRetryTimer = null;
+const manifestEtagCache = new Map();
 
 function readUpdateConfig() {
   try {
     const cfgPath = path.join(__dirname, 'update-config.json');
-    if (!fs.existsSync(cfgPath)) return { manifestUrl: '', mandatoryByDefault: true };
-    return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || { manifestUrl: '', mandatoryByDefault: true };
+    if (!fs.existsSync(cfgPath)) return { manifestUrl: '', fallbackManifestUrl: '', mandatoryByDefault: true };
+    return JSON.parse(fs.readFileSync(cfgPath, 'utf8')) || { manifestUrl: '', fallbackManifestUrl: '', mandatoryByDefault: true };
   } catch (_) {
-    return { manifestUrl: '', mandatoryByDefault: true };
+    return { manifestUrl: '', fallbackManifestUrl: '', mandatoryByDefault: true };
   }
+}
+
+function enforceMandatoryUpdateWindow() {
+  if (!mandatoryUpdateBlocking || !latestUpdateInfo) return;
+  try {
+    if (isMiniPinned) applyMiniPinMode(false);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+    }
+  } catch (_) {}
+  sendToRenderer('update:available', latestUpdateInfo);
+}
+
+function guardMandatoryUpdate() {
+  if (!mandatoryUpdateBlocking || !latestUpdateInfo) return null;
+  enforceMandatoryUpdateWindow();
+  return {
+    ok: false,
+    status: 426,
+    updateRequired: true,
+    error: `Có phiên bản mới bắt buộc (v${latestUpdateInfo.version}). Vui lòng cập nhật ứng dụng để tiếp tục sử dụng.`
+  };
+}
+
+function stopAutomaticUpdateMonitor() {
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
+  if (updateRetryTimer) {
+    clearTimeout(updateRetryTimer);
+    updateRetryTimer = null;
+  }
+}
+
+function scheduleStartupRetryIfNeeded(result) {
+  if (result?.ok || mandatoryUpdateBlocking || updateRetryTimer) return;
+  updateRetryTimer = setTimeout(() => {
+    updateRetryTimer = null;
+    if (!mainWindow || mainWindow.isDestroyed() || mandatoryUpdateBlocking) return;
+    checkForAppUpdate().catch(() => {});
+  }, 15000);
+}
+
+function startAutomaticUpdateMonitor() {
+  stopAutomaticUpdateMonitor();
+  updateCheckTimer = setInterval(() => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (updateInProgress) return;
+    if (mandatoryUpdateBlocking && latestUpdateInfo) {
+      enforceMandatoryUpdateWindow();
+      return;
+    }
+    checkForAppUpdate().catch(() => {});
+  }, 90000);
 }
 
 function compareSemver(a, b) {
@@ -806,127 +867,177 @@ function getEffectiveVersion() {
   return baseVer;
 }
 
+async function fetchManifestPayload(url, currentVersion) {
+  if (/^https?:\/\//i.test(url)) {
+    const cached = manifestEtagCache.get(url);
+    const headers = {
+      Accept: 'application/json',
+      'User-Agent': `Rikkei-LMS-AI/${currentVersion}`
+    };
+    if (cached?.etag) {
+      headers['If-None-Match'] = cached.etag;
+    }
+    const res = await fetchWithTimeout(
+      url,
+      { method: 'GET', headers },
+      12000
+    );
+    if (res.status === 304 && cached?.raw) {
+      return cached.raw;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const raw = await res.json();
+    const etag = res.headers?.get?.('etag') || '';
+    if (etag) {
+      manifestEtagCache.set(url, { etag, raw });
+    }
+    return raw;
+  }
+  if (fs.existsSync(url)) {
+    return JSON.parse(fs.readFileSync(url, 'utf8'));
+  }
+  throw new Error('Địa chỉ kiểm tra cập nhật không hợp lệ.');
+}
+
 async function checkForAppUpdate(overrideUrl = '') {
-  const settings = readSettings();
-  const cfg = readUpdateConfig();
-  const manifestUrl = String(overrideUrl || settings.updateManifestUrl || cfg.manifestUrl || '').trim();
-  const currentVersion = getEffectiveVersion();
-
-  if (!manifestUrl) {
-    return {
-      ok: true,
-      configured: false,
-      hasUpdate: false,
-      currentVersion,
-      message: 'Chưa cấu hình URL cập nhật (update-config.json hoặc Cài đặt).'
-    };
+  if (!overrideUrl && updateCheckInFlight) {
+    return await updateCheckInFlight;
   }
 
-  try {
-    let raw = null;
-    if (/^https?:\/\//i.test(manifestUrl)) {
-      const res = await fetchWithTimeout(
-        manifestUrl,
-        {
-          method: 'GET',
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': `Rikkei-LMS-AI/${currentVersion}`
-          }
-        },
-        12000
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      raw = await res.json();
-    } else if (fs.existsSync(manifestUrl)) {
-      raw = JSON.parse(fs.readFileSync(manifestUrl, 'utf8'));
-    } else {
-      throw new Error('URL hoặc đường dẫn manifest cập nhật không hợp lệ.');
+  const runCheck = async () => {
+    const settings = readSettings();
+    const cfg = readUpdateConfig();
+    const primaryUrl = String(overrideUrl || settings.updateManifestUrl || cfg.manifestUrl || '').trim();
+    const fallbackUrl = String(!overrideUrl ? (cfg.fallbackManifestUrl || '') : '').trim();
+    const candidateUrls = [primaryUrl, fallbackUrl].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+    const currentVersion = getEffectiveVersion();
+
+    if (!candidateUrls.length) {
+      return {
+        ok: true,
+        configured: false,
+        hasUpdate: false,
+        currentVersion,
+        message: 'Chưa cấu hình máy chủ cập nhật.'
+      };
     }
 
-    // Hỗ trợ cả định dạng update.json chuẩn VÀ GitHub Releases API (/releases/latest)
-    let version = '';
-    let downloadUrl = '';
-    let patchUrl = '';
-    let changelog = [];
-    let mandatory = cfg.mandatoryByDefault !== false;
-    let releaseDate = '';
-    let sha256 = '';
-    let forceFullExe = false;
-
-    if (raw?.tag_name && Array.isArray(raw?.assets)) {
-      version = String(raw.tag_name).replace(/^v/i, '').trim();
-      const patchAsset = raw.assets.find((a) => /^app-patch\.json$/i.test(a.name || ''));
-      const isPortableRuntime = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
-      const msiAsset = raw.assets.find((a) => /\.msi$/i.test(a.name || ''));
-      const exeAsset =
-        raw.assets.find((a) => /portable.*\.exe$/i.test(a.name || '')) ||
-        raw.assets.find((a) => /\.exe$/i.test(a.name || ''));
-      const preferredFullAsset = isPortableRuntime ? (exeAsset || msiAsset) : (msiAsset || exeAsset);
-      patchUrl = patchAsset?.browser_download_url || '';
-      downloadUrl = preferredFullAsset?.browser_download_url || '';
-      const bodyStr = String(raw.body || '');
-      forceFullExe = /\[FULL\]/i.test(bodyStr);
-      changelog = bodyStr
-        .split(/\r?\n/)
-        .map((l) => l.replace(/\[FULL\]/gi, '').replace(/^[-*•]\s*/, '').trim())
-        .filter(Boolean);
-      releaseDate = String(raw.published_at || '').slice(0, 10);
-    } else {
-      version = String(raw?.version || '').replace(/^v/i, '').trim();
-      patchUrl = String(raw?.patchUrl || '').trim();
-      downloadUrl = String(raw?.downloadUrl || raw?.url || '').trim();
-      forceFullExe = Boolean(raw?.fullUpdate);
-      changelog = Array.isArray(raw?.changelog)
-        ? raw.changelog.map(String).filter(Boolean)
-        : raw?.changelog
-          ? [String(raw.changelog)]
-          : [];
-      if (typeof raw?.mandatory === 'boolean') mandatory = raw.mandatory;
-      releaseDate = String(raw?.releaseDate || '');
-      sha256 = String(raw?.sha256 || '').trim().toLowerCase();
-    }
-
-    const useFastPatch = Boolean(patchUrl) && !forceFullExe;
-    if (!version || (!useFastPatch && !downloadUrl)) {
-      throw new Error('File manifest thiếu trường version hoặc downloadUrl/patchUrl.');
-    }
-
-    const hasUpdate = compareSemver(version, currentVersion) > 0;
-    latestUpdateInfo = hasUpdate
-      ? {
-          currentVersion,
-          version,
-          mandatory: Boolean(mandatory),
-          releaseDate,
-          changelog,
-          downloadUrl,
-          patchUrl,
-          updateMode: useFastPatch ? 'FAST_PATCH' : 'FULL_EXE',
-          sha256
+    try {
+      let raw = null;
+      let lastErr = null;
+      for (const candidate of candidateUrls) {
+        try {
+          raw = await fetchManifestPayload(candidate, currentVersion);
+          if (raw) break;
+        } catch (err) {
+          lastErr = err;
         }
-      : null;
+      }
+      if (!raw) {
+        throw lastErr || new Error('Không thể kết nối máy chủ cập nhật.');
+      }
 
-    if (hasUpdate) {
-      sendToRenderer('update:available', latestUpdateInfo);
+      let version = '';
+      let downloadUrl = '';
+      let patchUrl = '';
+      let changelog = [];
+      let mandatory = cfg.mandatoryByDefault !== false;
+      let releaseDate = '';
+      let sha256 = '';
+      let forceFullExe = false;
+
+      if (raw?.tag_name && Array.isArray(raw?.assets)) {
+        version = String(raw.tag_name).replace(/^v/i, '').trim();
+        const patchAsset = raw.assets.find((a) => /^app-patch\.json$/i.test(a.name || ''));
+        const isPortableRuntime = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+        const msiAsset = raw.assets.find((a) => /\.msi$/i.test(a.name || ''));
+        const exeAsset =
+          raw.assets.find((a) => /portable.*\.exe$/i.test(a.name || '')) ||
+          raw.assets.find((a) => /\.exe$/i.test(a.name || ''));
+        const preferredFullAsset = isPortableRuntime ? (exeAsset || msiAsset) : (msiAsset || exeAsset);
+        patchUrl = patchAsset?.browser_download_url || '';
+        downloadUrl = preferredFullAsset?.browser_download_url || '';
+        if (typeof raw?.mandatory === 'boolean') mandatory = raw.mandatory;
+        const bodyStr = String(raw.body || '');
+        forceFullExe = /\[FULL\]/i.test(bodyStr);
+        changelog = bodyStr
+          .split(/\r?\n/)
+          .map((l) => l.replace(/\[FULL\]/gi, '').replace(/^[-*•]\s*/, '').trim())
+          .filter(Boolean);
+        releaseDate = String(raw.published_at || '').slice(0, 10);
+      } else {
+        version = String(raw?.version || '').replace(/^v/i, '').trim();
+        patchUrl = String(raw?.patchUrl || '').trim();
+        downloadUrl = String(raw?.downloadUrl || raw?.url || '').trim();
+        forceFullExe = Boolean(raw?.fullUpdate);
+        changelog = Array.isArray(raw?.changelog)
+          ? raw.changelog.map(String).filter(Boolean)
+          : raw?.changelog
+            ? [String(raw.changelog)]
+            : [];
+        if (typeof raw?.mandatory === 'boolean') mandatory = raw.mandatory;
+        releaseDate = String(raw?.releaseDate || '');
+        sha256 = String(raw?.sha256 || '').trim().toLowerCase();
+      }
+
+      const useFastPatch = Boolean(patchUrl) && !forceFullExe;
+      if (!version || (!useFastPatch && !downloadUrl)) {
+        throw new Error('Dữ liệu phiên bản mới chưa đầy đủ.');
+      }
+
+      lastUpdateCheckAt = Date.now();
+      const hasUpdate = compareSemver(version, currentVersion) > 0;
+      latestUpdateInfo = hasUpdate
+        ? {
+            currentVersion,
+            version,
+            mandatory: Boolean(mandatory),
+            releaseDate,
+            changelog,
+            downloadUrl,
+            patchUrl,
+            updateMode: useFastPatch ? 'FAST_PATCH' : 'FULL_EXE',
+            sha256
+          }
+        : null;
+
+      mandatoryUpdateBlocking = Boolean(hasUpdate && latestUpdateInfo?.mandatory);
+
+      if (hasUpdate) {
+        if (mandatoryUpdateBlocking) {
+          enforceMandatoryUpdateWindow();
+        } else {
+          sendToRenderer('update:available', latestUpdateInfo);
+        }
+      }
+
+      return {
+        ok: true,
+        configured: true,
+        hasUpdate,
+        currentVersion,
+        update: latestUpdateInfo
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        configured: true,
+        hasUpdate: Boolean(mandatoryUpdateBlocking && latestUpdateInfo),
+        currentVersion,
+        update: mandatoryUpdateBlocking ? latestUpdateInfo : null,
+        error: `Không thể kiểm tra cập nhật: ${err.message}`
+      };
     }
+  };
 
-    return {
-      ok: true,
-      configured: true,
-      hasUpdate,
-      currentVersion,
-      update: latestUpdateInfo
-    };
-  } catch (err) {
-    return {
-      ok: false,
-      configured: true,
-      hasUpdate: false,
-      currentVersion,
-      error: `Không thể kiểm tra cập nhật: ${err.message}`
-    };
+  if (overrideUrl) {
+    return await runCheck();
   }
+
+  updateCheckInFlight = runCheck().finally(() => {
+    updateCheckInFlight = null;
+  });
+  return await updateCheckInFlight;
 }
 
 async function applyFastPatchUpdate(info) {
@@ -981,6 +1092,7 @@ async function applyFastPatchUpdate(info) {
   });
 
   latestUpdateInfo = null;
+  mandatoryUpdateBlocking = false;
   updateInProgress = false;
 
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1216,6 +1328,9 @@ function applyMiniPinMode(flag) {
     return { ok: false, alwaysOnTop: false, miniPinned: false };
   }
   const wantPin = Boolean(flag);
+  if (wantPin && mandatoryUpdateBlocking) {
+    return { ok: false, alwaysOnTop: false, miniPinned: false };
+  }
   if (wantPin) {
     if (!isMiniPinned) {
       if (mainWindow.isMaximized()) mainWindow.unmaximize();
@@ -1275,12 +1390,35 @@ function createMainWindow() {
   const entry = resolveRendererEntry();
   mainWindow.loadFile(entry.file);
 
-  // Tự động kiểm tra bản cập nhật bắt buộc ngay khi mở app
-  mainWindow.webContents.once('did-finish-load', () => {
+  // Tự động kiểm tra bản cập nhật bắt buộc khi mở app, khi quay lại cửa sổ và định kỳ chạy ngầm
+  mainWindow.webContents.on('did-finish-load', () => {
     setTimeout(() => {
-      checkForAppUpdate().catch(() => {});
-    }, 1000);
+      if (mandatoryUpdateBlocking && latestUpdateInfo) {
+        enforceMandatoryUpdateWindow();
+        return;
+      }
+      checkForAppUpdate()
+        .then((res) => scheduleStartupRetryIfNeeded(res))
+        .catch(() => scheduleStartupRetryIfNeeded({ ok: false }));
+    }, 300);
   });
+
+  mainWindow.on('focus', () => {
+    if (mandatoryUpdateBlocking && latestUpdateInfo) {
+      enforceMandatoryUpdateWindow();
+      return;
+    }
+    if (!updateInProgress && Date.now() - lastUpdateCheckAt >= 45000) {
+      checkForAppUpdate().catch(() => {});
+    }
+  });
+
+  mainWindow.on('closed', () => {
+    stopAutomaticUpdateMonitor();
+    mainWindow = null;
+  });
+
+  startAutomaticUpdateMonitor();
 }
 
 // IPC Handlers
@@ -1290,6 +1428,8 @@ ipcMain.handle('settings:set', (_event, patch) => writeSettings(patch));
 ipcMain.handle('window:set-top', (_event, flag) => applyMiniPinMode(flag));
 
 ipcMain.handle('system:refresh', async (_event, opts = {}) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
   modelCache.clear();
   modelCooldown.clear();
   if (opts.hardReload && mainWindow && !mainWindow.isDestroyed()) {
@@ -1320,7 +1460,11 @@ ipcMain.handle('system:refresh', async (_event, opts = {}) => {
   };
 });
 
-ipcMain.handle('chrome:launch', (_event, url) => launchChromeForLms(url));
+ipcMain.handle('chrome:launch', (_event, url) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
+  return launchChromeForLms(url);
+});
 ipcMain.handle('chrome:tabs', (_event, opts) => listChromeTabs(opts?.scanProcesses !== false));
 ipcMain.handle('chrome:scan-processes', () => scanRunningBrowsersWin());
 function exportBridgeExtensionToDisk(openFolder = true) {
@@ -1360,10 +1504,16 @@ function exportBridgeExtensionToDisk(openFolder = true) {
   };
 }
 
-ipcMain.handle('chrome:eval', (_event, { wsUrl, expression }) => evalInChromeTab(wsUrl, expression));
-ipcMain.handle('chrome:bridge-cmd', (_event, { tabId, cmd, data }) =>
-  sendBridgeRequest('TAB_CMD', { tabId: Number(tabId), cmd, data }, 25000)
-);
+ipcMain.handle('chrome:eval', (_event, { wsUrl, expression }) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
+  return evalInChromeTab(wsUrl, expression);
+});
+ipcMain.handle('chrome:bridge-cmd', (_event, { tabId, cmd, data }) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
+  return sendBridgeRequest('TAB_CMD', { tabId: Number(tabId), cmd, data }, 25000);
+});
 ipcMain.handle('bridge:setup', (_event, opts = {}) =>
   exportBridgeExtensionToDisk(opts.openFolder !== false)
 );
@@ -1391,6 +1541,8 @@ ipcMain.handle('auth:test-db', async (_event, cfg) => {
 });
 ipcMain.handle('auth:session', () => getSupabaseAuth().restoreSession());
 ipcMain.handle('auth:register', async (_event, payload) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
   try {
     return await getSupabaseAuth().register(payload || {});
   } catch (err) {
@@ -1398,6 +1550,8 @@ ipcMain.handle('auth:register', async (_event, payload) => {
   }
 });
 ipcMain.handle('auth:login', async (_event, payload) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
   try {
     return await getSupabaseAuth().login(payload || {});
   } catch (err) {
@@ -1408,6 +1562,8 @@ ipcMain.handle('auth:sync-notes', (_event, notesText) => getSupabaseAuth().syncN
 ipcMain.handle('auth:logout', () => getSupabaseAuth().logout());
 
 ipcMain.handle('lms:fetch', async (_event, { method = 'GET', url, headers = {}, body = null, timeoutMs = 20000 }) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
   try {
     if (!url || !/^https?:\/\//i.test(url)) {
       return { ok: false, status: 0, error: 'URL không hợp lệ.' };
@@ -1450,7 +1606,11 @@ ipcMain.handle('gemini:list-models', async () => ({
   recommended: 'auto'
 }));
 
-ipcMain.handle('gemini:generate', async (_event, payload) => handleGeminiGenerate(payload || {}));
+ipcMain.handle('gemini:generate', async (_event, payload) => {
+  const blocked = guardMandatoryUpdate();
+  if (blocked) return blocked;
+  return handleGeminiGenerate(payload || {});
+});
 
 ipcMain.handle('ai:save-cache', async (_event, payload) => {
   if (!payload?.cacheKey || !payload?.responseText) return { ok: false };
@@ -1499,10 +1659,12 @@ if (!gotSingleInstanceLock) {
 }
 
 app.on('before-quit', () => {
+  stopAutomaticUpdateMonitor();
   stopExtensionBridgeServer();
 });
 
 app.on('window-all-closed', () => {
+  stopAutomaticUpdateMonitor();
   stopExtensionBridgeServer();
   if (process.platform !== 'darwin') {
     app.quit();

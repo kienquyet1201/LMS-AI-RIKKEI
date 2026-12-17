@@ -23,7 +23,7 @@
         <a href="#faq-section">Hỏi đáp</a>
       </nav>
       <div class="nav-actions">
-        <span id="nav-version-pill" class="version-pill mono">v1.7.2</span>
+        <span id="nav-version-pill" class="version-pill mono">v1.8.2</span>
         <button id="btn-theme" class="btn btn-ghost btn-sm" type="button">Sáng / Tối</button>
       </div>
     </div>
@@ -45,7 +45,7 @@
 
           <div class="hero-cta">
             <a id="btn-download-hero" href="https://github.com/kienquyet1201/LMS-AI-RIKKEI/releases/latest/download/Rikkei-LMS-AI-Setup.msi" download class="btn btn-primary btn-lg">
-              ⬇ Tải bộ cài Windows (.msi) — <span id="hero-ver">v1.7.3</span>
+              ⬇ Tải bộ cài Windows (.msi) — <span id="hero-ver">v1.8.2</span>
             </a>
             <a href="#guide-section" class="btn btn-secondary btn-lg">
               Xem hướng dẫn cài đặt
@@ -54,7 +54,7 @@
 
           <div class="release-meta" id="release-meta">
             <span class="dot-live"></span>
-            <span id="release-meta-text">Đang kiểm tra phiên bản mới nhất từ GitHub Releases...</span>
+            <span id="release-meta-text">Đang kiểm tra phiên bản mới nhất...</span>
           </div>
         </div>
 
@@ -95,12 +95,11 @@
               </button>
             </form>
 
-            <!-- Optional quick Supabase override if config.js chưa điền -->
             <details id="sb-config-box" class="config-box">
-              <summary>⚙ Cấu hình Supabase (dành cho quản trị viên)</summary>
+              <summary>⚙ Cấu hình máy chủ (dành cho quản trị viên)</summary>
               <div class="form-stack" style="margin-top:8px;">
-                <input id="cfg-sb-url" class="input mono" type="text" placeholder="https://xxxx.supabase.co" />
-                <input id="cfg-sb-key" class="input mono" type="password" placeholder="Publishable Key (sb_publishable_...)" />
+                <input id="cfg-sb-url" class="input mono" type="text" placeholder="Địa chỉ máy chủ" />
+                <input id="cfg-sb-key" class="input mono" type="password" placeholder="Khóa kết nối" />
                 <button id="btn-save-sb" class="btn btn-secondary btn-sm" type="button">Lưu cấu hình cục bộ</button>
               </div>
             </details>
@@ -165,8 +164,8 @@
           </div>
           <div class="feature-card">
             <div class="feature-icon">🚀</div>
-            <h3>Tự cập nhật siêu tốc (&lt;1s)</h3>
-            <p>Ứng dụng tự kiểm tra bản mới từ GitHub Releases và áp dụng bản vá siêu nhẹ (~119 KB) ngay trong nền.</p>
+            <h3>Tự động cập nhật thông minh</h3>
+            <p>Ứng dụng tự động phát hiện phiên bản mới nhất và hỗ trợ cài đặt nhanh gọn ngay trong ứng dụng.</p>
           </div>
         </div>
       </div>
@@ -245,7 +244,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=174"></script>
-  <script src="app.js?v=174"></script>
+  <script src="config.js?v=182"></script>
+  <script src="app.js?v=182"></script>
 </body>
 </html>
