@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('RikkeiDesktopAPI', {
   scanBrowserProcesses: () => ipcRenderer.invoke('chrome:scan-processes'),
   evalInChromeTab: (wsUrl, expression) =>
     ipcRenderer.invoke('chrome:eval', { wsUrl, expression }),
+  sendBridgeTabCmd: (tabId, cmd, data = {}) =>
+    ipcRenderer.invoke('chrome:bridge-cmd', { tabId, cmd, data }),
+  setupBridgeExtension: (opts = {}) => ipcRenderer.invoke('bridge:setup', opts),
   lmsFetch: (payload) => ipcRenderer.invoke('lms:fetch', payload),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   authGetConfig: () => ipcRenderer.invoke('auth:get-config'),
@@ -23,6 +26,7 @@ contextBridge.exposeInMainWorld('RikkeiDesktopAPI', {
   authSession: () => ipcRenderer.invoke('auth:session'),
   authRegister: (payload) => ipcRenderer.invoke('auth:register', payload),
   authLogin: (payload) => ipcRenderer.invoke('auth:login', payload),
+  authSyncNotes: (notesText) => ipcRenderer.invoke('auth:sync-notes', notesText),
   authLogout: () => ipcRenderer.invoke('auth:logout'),
   checkForUpdate: (overrideUrl) => ipcRenderer.invoke('update:check', overrideUrl),
   installUpdate: () => ipcRenderer.invoke('update:install'),

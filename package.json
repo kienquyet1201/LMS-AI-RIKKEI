@@ -1,16 +1,16 @@
 {
   "name": "rikkei-lms-ai-desktop",
   "productName": "Rikkei LMS AI Desktop",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Công cụ Desktop gọn nhẹ điều khiển & hỗ trợ học tập trên Google Chrome cho Rikkei LMS (by 27NETTEAMxBI)",
   "author": "27NETTEAMxBI",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "build:win": "electron-builder --win portable nsis"
+    "build:win": "electron-builder --win msi portable",
+    "build:msi": "electron-builder --win msi"
   },
   "dependencies": {
-    "mysql2": "^3.26.6",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -26,27 +26,43 @@
     "files": [
       "main.js",
       "preload.js",
-      "db-auth.js",
+      "supabase-auth.js",
       "update-config.json",
       "renderer/**/*",
       "assets/**/*"
     ],
+    "extraResources": [
+      {
+        "from": "bridge-extension",
+        "to": "bridge-extension"
+      }
+    ],
     "win": {
+      "icon": "assets/icon.ico",
       "signAndEditExecutable": false,
       "target": [
         {
-          "target": "portable",
+          "target": "msi",
           "arch": [
             "x64"
           ]
         },
         {
-          "target": "nsis",
+          "target": "portable",
           "arch": [
             "x64"
           ]
         }
       ]
+    },
+    "msi": {
+      "artifactName": "Rikkei-LMS-AI-Setup.msi",
+      "oneClick": false,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Rikkei LMS AI",
+      "runAfterFinish": true
     },
     "portable": {
       "artifactName": "Rikkei-LMS-AI-Portable.exe"

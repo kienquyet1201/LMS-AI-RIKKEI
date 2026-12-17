@@ -5,5 +5,8 @@ dist-release/
 .DS_Store
 db-config.json
 mysql-config.json
+supabase-config.json
+supabase-session.json
+rikkei-ai-settings.json
 .env
 .env.*

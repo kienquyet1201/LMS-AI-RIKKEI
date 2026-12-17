@@ -6,21 +6,115 @@
  */
 'use strict';
 
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, clipboard } = require('electron');
 const { spawn, execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
-const WebSocket = require('ws');
-const { LocalMySqlAuth } = require('./db-auth');
+const { WebSocket, WebSocketServer } = require('ws');
+const { SupabaseAuthClient } = require('./supabase-auth');
 
-let localAuth = null;
-function getLocalAuth() {
-  if (!localAuth) {
-    localAuth = new LocalMySqlAuth(app.getPath('userData'));
+let supabaseAuth = null;
+function getSupabaseAuth() {
+  if (!supabaseAuth) {
+    supabaseAuth = new SupabaseAuthClient(app.getPath('userData'));
   }
-  return localAuth;
+  return supabaseAuth;
+}
+
+const BRIDGE_PORT = 19827;
+let bridgeWss = null;
+let bridgeClient = null;
+let bridgeReqSeq = 1;
+const bridgePending = new Map();
+
+function stopExtensionBridgeServer() {
+  try {
+    if (bridgeClient) bridgeClient.terminate();
+  } catch (_) {}
+  bridgeClient = null;
+  for (const [id, entry] of bridgePending.entries()) {
+    clearTimeout(entry.timer);
+    entry.resolve({ ok: false, error: 'Ứng dụng đang đóng.' });
+    bridgePending.delete(id);
+  }
+  try {
+    if (bridgeWss) bridgeWss.close();
+  } catch (_) {}
+  bridgeWss = null;
+}
+
+let bridgeRetryTimer = null;
+
+function startExtensionBridgeServer() {
+  if (bridgeWss) return;
+  try {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: BRIDGE_PORT });
+    bridgeWss = wss;
+    wss.on('connection', (ws) => {
+      if (bridgeClient && bridgeClient !== ws) {
+        try { bridgeClient.close(); } catch (_) {}
+      }
+      bridgeClient = ws;
+
+      ws.on('message', (raw) => {
+        try {
+          const msg = JSON.parse(String(raw));
+          if (msg.type === 'RESPONSE' && msg.id && bridgePending.has(msg.id)) {
+            const { resolve, timer } = bridgePending.get(msg.id);
+            clearTimeout(timer);
+            bridgePending.delete(msg.id);
+            resolve(msg.payload);
+          }
+        } catch (_) {}
+      });
+
+      ws.on('close', () => {
+        if (bridgeClient === ws) bridgeClient = null;
+        for (const [id, entry] of bridgePending.entries()) {
+          clearTimeout(entry.timer);
+          entry.resolve({ ok: false, error: 'Kết nối cầu nối Chrome Extension đã đóng.' });
+          bridgePending.delete(id);
+        }
+      });
+
+      ws.on('error', () => {});
+    });
+    wss.on('error', (err) => {
+      if (bridgeWss === wss) bridgeWss = null;
+      if (err?.code === 'EADDRINUSE' && !bridgeRetryTimer) {
+        bridgeRetryTimer = setTimeout(() => {
+          bridgeRetryTimer = null;
+          startExtensionBridgeServer();
+        }, 2000);
+      }
+    });
+  } catch (_) {}
+}
+
+function sendBridgeRequest(action, payload = {}, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    if (!bridgeClient || bridgeClient.readyState !== WebSocket.OPEN) {
+      resolve({ ok: false, notConnected: true, error: 'Cầu nối Chrome Extension chưa kết nối.' });
+      return;
+    }
+    const id = `br-${bridgeReqSeq++}`;
+    const timer = setTimeout(() => {
+      if (bridgePending.has(id)) {
+        bridgePending.delete(id);
+        resolve({ ok: false, error: 'Quá thời gian chờ phản hồi từ Chrome Extension.' });
+      }
+    }, timeoutMs);
+    bridgePending.set(id, { resolve, timer });
+    try {
+      bridgeClient.send(JSON.stringify({ type: 'REQUEST', id, action, payload }));
+    } catch (err) {
+      clearTimeout(timer);
+      bridgePending.delete(id);
+      resolve({ ok: false, error: err.message });
+    }
+  });
 }
 
 const DEFAULT_CDP_PORT = 9333;
@@ -227,6 +321,23 @@ async function fetchCdpTabsOnPort(port) {
 }
 
 async function listChromeTabs(includeProcessScan = true) {
+  // ƯU TIÊN 1: Quét trực tiếp các tab đang mở sẵn trên Chrome chính qua Extension Bridge (127.0.0.1:19827)
+  const bridgeRes = await sendBridgeRequest('LIST_TABS', {}, 4000);
+  if (bridgeRes?.ok && Array.isArray(bridgeRes.tabs) && bridgeRes.tabs.length > 0) {
+    const mapped = bridgeRes.tabs
+      .map((t) => ({
+        id: String(t.id),
+        tabId: Number(t.id),
+        title: t.title || t.url || 'Rikkei LMS',
+        url: t.url || '',
+        wsUrl: `bridge://tab/${t.id}`,
+        via: 'bridge',
+        isLms: /rikkei\.edu\.vn/i.test(t.url || '')
+      }))
+      .sort((a, b) => Number(b.isLms) - Number(a.isLms));
+    return { ok: true, via: 'bridge', port: BRIDGE_PORT, tabs: mapped };
+  }
+
   let browserScan = null;
   let portsToCheck = [activeCdpPort || DEFAULT_CDP_PORT, DEFAULT_CDP_PORT, 9222];
 
@@ -887,45 +998,74 @@ async function downloadAndInstallUpdate() {
     });
 
     if (/^https?:\/\//i.test(info.downloadUrl)) {
-      const res = await fetch(info.downloadUrl, {
-        headers: { 'User-Agent': `Rikkei-LMS-AI/${app.getVersion()}` }
-      });
-      if (!res.ok || !res.body) throw new Error(`Tải thất bại (HTTP ${res.status})`);
+      let lastDlErr = null;
+      let downloadedOk = false;
 
-      const totalBytes = Number(res.headers.get('content-length') || 0);
-      let receivedBytes = 0;
-      const hash = crypto.createHash('sha256');
-      const fileStream = fs.createWriteStream(downloadedPath);
-      const reader = res.body.getReader();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          if (attempt > 1) {
+            sendToRenderer('update:progress', {
+              stage: 'downloading',
+              pct: 0,
+              text: `Mạng chập chờn — đang thử tải lại lần ${attempt}/3...`
+            });
+            await new Promise((r) => setTimeout(r, 1500));
+          }
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        fileStream.write(buf);
-        hash.update(buf);
-        receivedBytes += buf.length;
-        const pct = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
-        const mbDone = (receivedBytes / (1024 * 1024)).toFixed(1);
-        const mbTotal = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
-        sendToRenderer('update:progress', {
-          stage: 'downloading',
-          pct,
-          text: `Đang tải v${info.version}... ${pct}% (${mbDone}${mbTotal})`
-        });
+          const res = await fetch(info.downloadUrl, {
+            headers: { 'User-Agent': `Rikkei-LMS-AI/${getEffectiveVersion()}` }
+          });
+          if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+
+          const totalBytes = Number(res.headers.get('content-length') || 0);
+          let receivedBytes = 0;
+          const hash = crypto.createHash('sha256');
+          const fileStream = fs.createWriteStream(downloadedPath);
+          const reader = res.body.getReader();
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const buf = Buffer.from(value);
+            fileStream.write(buf);
+            hash.update(buf);
+            receivedBytes += buf.length;
+            const pct = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 50;
+            const mbDone = (receivedBytes / (1024 * 1024)).toFixed(1);
+            const mbTotal = totalBytes > 0 ? ` / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ' MB';
+            sendToRenderer('update:progress', {
+              stage: 'downloading',
+              pct,
+              text: `Đang tải v${info.version}... ${pct}% (${mbDone}${mbTotal})`
+            });
+          }
+
+          await new Promise((resolve, reject) => {
+            fileStream.on('finish', resolve);
+            fileStream.on('error', reject);
+            fileStream.end();
+          });
+
+          if (totalBytes > 0 && receivedBytes < totalBytes) {
+            throw new Error(`Tải chưa đủ dung lượng (${receivedBytes}/${totalBytes} bytes).`);
+          }
+
+          if (info.sha256) {
+            const actualHash = hash.digest('hex').toLowerCase();
+            if (actualHash !== info.sha256) {
+              throw new Error('Mã kiểm tra SHA-256 không khớp.');
+            }
+          }
+
+          downloadedOk = true;
+          break;
+        } catch (dlErr) {
+          lastDlErr = dlErr;
+        }
       }
 
-      await new Promise((resolve, reject) => {
-        fileStream.on('finish', resolve);
-        fileStream.on('error', reject);
-        fileStream.end();
-      });
-
-      if (info.sha256) {
-        const actualHash = hash.digest('hex').toLowerCase();
-        if (actualHash !== info.sha256) {
-          throw new Error('Mã kiểm tra SHA-256 không khớp. Hủy cài đặt để đảm bảo an toàn.');
-        }
+      if (!downloadedOk) {
+        throw lastDlErr || new Error('Tải bản cập nhật thất bại sau 3 lần thử.');
       }
     } else if (fs.existsSync(info.downloadUrl)) {
       fs.copyFileSync(info.downloadUrl, downloadedPath);
@@ -969,11 +1109,17 @@ async function downloadAndInstallUpdate() {
       return { ok: true, restarting: true };
     }
 
-    // Nếu là bản cài đặt Setup hoặc chạy từ nguồn dev -> mở thẳng file vừa tải
-    const installer = spawn(downloadedPath, isSetupExe ? ['/S'] : [], {
-      detached: true,
-      stdio: 'ignore'
-    });
+    // Nếu là bộ cài MSI -> chạy msiexec.exe; nếu Setup .exe -> chạy trực tiếp
+    const isMsiInstaller = /\.msi$/i.test(downloadedPath);
+    const installer = isMsiInstaller
+      ? spawn('msiexec.exe', ['/i', downloadedPath], {
+          detached: true,
+          stdio: 'ignore'
+        })
+      : spawn(downloadedPath, isSetupExe ? ['/S'] : [], {
+          detached: true,
+          stdio: 'ignore'
+        });
     installer.unref();
     setTimeout(() => app.quit(), 400);
     return { ok: true, restarting: true };
@@ -1099,17 +1245,60 @@ ipcMain.handle('system:refresh', async (_event, opts = {}) => {
 ipcMain.handle('chrome:launch', (_event, url) => launchChromeForLms(url));
 ipcMain.handle('chrome:tabs', (_event, opts) => listChromeTabs(opts?.scanProcesses !== false));
 ipcMain.handle('chrome:scan-processes', () => scanRunningBrowsersWin());
+function exportBridgeExtensionToDisk(openFolder = true) {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'bridge-extension'),
+    path.join(__dirname, 'bridge-extension')
+  ];
+  const srcDir = candidates.find((d) => d && fs.existsSync(path.join(d, 'manifest.json')));
+  if (!srcDir) {
+    return { ok: false, error: 'Không tìm thấy gói bridge-extension trong ứng dụng.' };
+  }
+
+  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  const targetDir = path.join(base, 'RikkeiLmsAiBridge');
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  for (const name of fs.readdirSync(srcDir)) {
+    const srcFile = path.join(srcDir, name);
+    const dstFile = path.join(targetDir, name);
+    if (fs.statSync(srcFile).isFile()) {
+      fs.copyFileSync(srcFile, dstFile);
+    }
+  }
+
+  try {
+    clipboard.writeText(targetDir);
+  } catch (_) {}
+
+  if (openFolder) {
+    shell.openPath(targetDir).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    dir: targetDir,
+    connected: Boolean(bridgeClient && bridgeClient.readyState === WebSocket.OPEN)
+  };
+}
+
 ipcMain.handle('chrome:eval', (_event, { wsUrl, expression }) => evalInChromeTab(wsUrl, expression));
+ipcMain.handle('chrome:bridge-cmd', (_event, { tabId, cmd, data }) =>
+  sendBridgeRequest('TAB_CMD', { tabId: Number(tabId), cmd, data }, 25000)
+);
+ipcMain.handle('bridge:setup', (_event, opts = {}) =>
+  exportBridgeExtensionToDisk(opts.openFolder !== false)
+);
 
 ipcMain.handle('update:check', (_event, overrideUrl) => checkForAppUpdate(overrideUrl));
 ipcMain.handle('update:install', () => downloadAndInstallUpdate());
 ipcMain.handle('app:version', () => getEffectiveVersion());
 
-// Local MySQL Auth IPC
-ipcMain.handle('auth:get-config', () => getLocalAuth().getConfig());
-ipcMain.handle('auth:save-config', async (_event, cfg) => {
+// Supabase Auth & Cloud Data IPC
+ipcMain.handle('auth:get-config', () => getSupabaseAuth().getConfig());
+ipcMain.handle('auth:save-config', (_event, cfg) => {
   try {
-    const saved = await getLocalAuth().saveConfig(cfg);
+    const saved = getSupabaseAuth().saveConfig(cfg);
     return { ok: true, config: saved };
   } catch (err) {
     return { ok: false, error: err.message };
@@ -1117,27 +1306,28 @@ ipcMain.handle('auth:save-config', async (_event, cfg) => {
 });
 ipcMain.handle('auth:test-db', async (_event, cfg) => {
   try {
-    return await getLocalAuth().testConnection(cfg);
+    return await getSupabaseAuth().testConnection(cfg);
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
-ipcMain.handle('auth:session', () => getLocalAuth().restoreSession());
+ipcMain.handle('auth:session', () => getSupabaseAuth().restoreSession());
 ipcMain.handle('auth:register', async (_event, payload) => {
   try {
-    return await getLocalAuth().register(payload || {});
+    return await getSupabaseAuth().register(payload || {});
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
 ipcMain.handle('auth:login', async (_event, payload) => {
   try {
-    return await getLocalAuth().login(payload || {});
+    return await getSupabaseAuth().login(payload || {});
   } catch (err) {
     return { ok: false, error: err.message };
   }
 });
-ipcMain.handle('auth:logout', () => getLocalAuth().logout());
+ipcMain.handle('auth:sync-notes', (_event, notesText) => getSupabaseAuth().syncNotes(notesText));
+ipcMain.handle('auth:logout', () => getSupabaseAuth().logout());
 
 ipcMain.handle('lms:fetch', async (_event, { method = 'GET', url, headers = {}, body = null, timeoutMs = 20000 }) => {
   try {
@@ -1188,13 +1378,34 @@ ipcMain.handle('gemini:list-models', async (_event, { apiKey, forceRefresh }) =>
 
 ipcMain.handle('gemini:generate', async (_event, payload) => handleGeminiGenerate(payload || {}));
 
-app.whenReady().then(() => {
-  createMainWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
   });
+
+  app.whenReady().then(() => {
+    startExtensionBridgeServer();
+    createMainWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+  });
+}
+
+app.on('before-quit', () => {
+  stopExtensionBridgeServer();
 });
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') app.quit();
+  stopExtensionBridgeServer();
+  if (process.platform !== 'darwin') {
+    app.quit();
+    setTimeout(() => app.exit(0), 300);
+  }
 });

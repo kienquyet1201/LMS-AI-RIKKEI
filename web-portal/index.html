@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rikkei LMS AI Portal — Đăng ký &amp; Hướng dẫn cài đặt | 27NETTEAMxBI</title>
+  <link rel="icon" type="image/svg+xml" href="assets/icon.svg" />
+  <link rel="stylesheet" href="styles.css?v=174" />
+</head>
+<body>
+  <!-- Top Navigation -->
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="assets/icon.svg" alt="27NETTEAMxBI Logo" class="brand-logo" />
+        <span class="brand-name">Rikkei LMS AI</span>
+        <span class="brand-badge">27NETTEAMxBI</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#auth-section">Tài khoản</a>
+        <a href="#guide-section">Hướng dẫn cài đặt</a>
+        <a href="#features-section">Tính năng</a>
+        <a href="#faq-section">Hỏi đáp</a>
+      </nav>
+      <div class="nav-actions">
+        <span id="nav-version-pill" class="version-pill mono">v1.7.2</span>
+        <button id="btn-theme" class="btn btn-ghost btn-sm" type="button">Sáng / Tối</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero + Auth Split Section -->
+    <section class="hero" id="auth-section">
+      <div class="container hero-grid">
+        <!-- Left: Pitch & Quick Download -->
+        <div class="hero-copy">
+          <div class="eyebrow">CỔNG TÀI KHOẢN &amp; CÀI ĐẶT CHÍNH THỨC • 27NETTEAMxBI</div>
+          <h1 class="hero-title">
+            Trợ lý học tập <span class="gradient-text">Rikkei LMS AI</span> cho Windows
+          </h1>
+          <p class="hero-desc">
+            Tạo tài khoản một lần để đăng nhập trên ứng dụng Desktop, tự động đồng bộ ghi chú qua Supabase, kết nối thẳng Chrome chính không cần mở trình duyệt riêng, hỗ trợ giải Quiz kèm hình ảnh (Gemini Vision) và tự động cập nhật siêu tốc.
+          </p>
+
+          <div class="hero-cta">
+            <a id="btn-download-hero" href="https://github.com/kienquyet1201/LMS-AI-RIKKEI/releases/latest/download/Rikkei-LMS-AI-Setup.msi" download class="btn btn-primary btn-lg">
+              ⬇ Tải bộ cài Windows (.msi) — <span id="hero-ver">v1.7.3</span>
+            </a>
+            <a href="#guide-section" class="btn btn-secondary btn-lg">
+              Xem hướng dẫn cài đặt
+            </a>
+          </div>
+
+          <div class="release-meta" id="release-meta">
+            <span class="dot-live"></span>
+            <span id="release-meta-text">Đang kiểm tra phiên bản mới nhất từ GitHub Releases...</span>
+          </div>
+        </div>
+
+        <!-- Right: Login / Register OR Member Dashboard Card -->
+        <div class="auth-card" id="auth-card">
+          <!-- Guest View: Login / Register -->
+          <div id="guest-view">
+            <div class="auth-tabs">
+              <button id="tab-register" class="auth-tab active" type="button">Đăng ký tài khoản</button>
+              <button id="tab-login" class="auth-tab" type="button">Đăng nhập</button>
+            </div>
+
+            <form id="auth-form" class="form-stack">
+              <div class="field" id="field-fullname">
+                <label for="input-fullname">Họ và tên</label>
+                <input id="input-fullname" class="input" type="text" placeholder="Nguyễn Văn A" autocomplete="name" />
+              </div>
+
+              <div class="field">
+                <label for="input-email">Email</label>
+                <input id="input-email" class="input" type="email" placeholder="ban@example.com" required autocomplete="email" />
+              </div>
+
+              <div class="field">
+                <label for="input-password">Mật khẩu</label>
+                <input id="input-password" class="input" type="password" placeholder="Tối thiểu 6 ký tự" required minlength="6" autocomplete="new-password" />
+              </div>
+
+              <div class="field" id="field-confirm">
+                <label for="input-confirm">Nhập lại mật khẩu</label>
+                <input id="input-confirm" class="input" type="password" placeholder="Nhập lại mật khẩu" autocomplete="new-password" />
+              </div>
+
+              <div id="auth-alert" class="alert" hidden></div>
+
+              <button id="btn-submit-auth" class="btn btn-primary" type="submit" style="width:100%;">
+                Tạo tài khoản ngay
+              </button>
+            </form>
+
+            <!-- Optional quick Supabase override if config.js chưa điền -->
+            <details id="sb-config-box" class="config-box">
+              <summary>⚙ Cấu hình Supabase (dành cho quản trị viên)</summary>
+              <div class="form-stack" style="margin-top:8px;">
+                <input id="cfg-sb-url" class="input mono" type="text" placeholder="https://xxxx.supabase.co" />
+                <input id="cfg-sb-key" class="input mono" type="password" placeholder="Publishable Key (sb_publishable_...)" />
+                <button id="btn-save-sb" class="btn btn-secondary btn-sm" type="button">Lưu cấu hình cục bộ</button>
+              </div>
+            </details>
+          </div>
+
+          <!-- Logged-in Member View -->
+          <div id="member-view" hidden>
+            <div class="member-head">
+              <div class="avatar" id="member-avatar">SV</div>
+              <div class="member-info">
+                <div class="member-name" id="member-name">Người dùng</div>
+                <div class="member-email mono" id="member-email">user@example.com</div>
+              </div>
+              <button id="btn-logout" class="btn btn-ghost btn-sm" type="button">Đăng xuất</button>
+            </div>
+
+            <div class="member-status">
+              <span class="status-pill-ok">✓ Đã đồng bộ 1 đầu dữ liệu trên Supabase</span>
+              <p>Tài khoản này đồng bộ trực tiếp giữa <b>Web Portal</b> và ứng dụng <b>Rikkei LMS AI Desktop</b>. Cài file <code>.msi</code> rồi mở ứng dụng và đăng nhập bằng đúng Email &amp; mật khẩu này.</p>
+            </div>
+
+            <div class="member-actions">
+              <a id="btn-download-member" href="https://github.com/kienquyet1201/LMS-AI-RIKKEI/releases/latest/download/Rikkei-LMS-AI-Setup.msi" download class="btn btn-primary" style="width:100%;">
+                ⬇ Tải bộ cài Rikkei-LMS-AI-Setup.msi
+              </a>
+            </div>
+
+            <div class="field" style="margin-top:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <label for="member-notes">Ghi chú học tập đồng bộ Cloud</label>
+                <span id="notes-save-status" class="mono" style="font-size:11px;color:var(--text-muted);"></span>
+              </div>
+              <textarea id="member-notes" class="textarea mono" rows="4" placeholder="Ghi chú ở đây sẽ tự đồng bộ với ứng dụng Desktop của bạn..."></textarea>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="section" id="features-section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Tính năng nổi bật</h2>
+          <p>Gộp toàn bộ sức mạnh AI &amp; tự động hóa vào 1 ứng dụng Windows gọn nhẹ, kết nối trực tiếp Chrome chính.</p>
+        </div>
+        <div class="features-grid">
+          <div class="feature-card">
+            <div class="feature-icon">⚡</div>
+            <h3>Chạy tự động Session</h3>
+            <p>Tự động hoàn thành tuần tự Open → Video → Bài đọc → Trắc nghiệm, hỗ trợ câu kéo thả sắp xếp thành câu và validate điểm Quiz ≥ 90%.</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-icon">🧠</div>
+            <h3>Quiz lớp (DOM Vision + API)</h3>
+            <p>Quét trực tiếp câu hỏi kèm hình ảnh trên Chrome chính, gửi Gemini Vision phân tích và tự tick đáp án hoặc POST thẳng lên hệ thống.</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-icon">🔗</div>
+            <h3>Cầu nối Chrome không giao diện</h3>
+            <p>Kết nối ngầm trực tiếp vào trình duyệt Chrome bạn đang dùng sẵn — không cần mở cửa sổ Chrome phụ hay đăng nhập lại LMS.</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-icon">🚀</div>
+            <h3>Tự cập nhật siêu tốc (&lt;1s)</h3>
+            <p>Ứng dụng tự kiểm tra bản mới từ GitHub Releases và áp dụng bản vá siêu nhẹ (~119 KB) ngay trong nền.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Step-by-step Installation Guide -->
+    <section class="section section-alt" id="guide-section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Hướng dẫn cài đặt chi tiết (4 bước)</h2>
+          <p>Hoàn thành trong chưa đầy 2 phút — không cần cài Node.js, không cần cài MySQL.</p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card">
+            <div class="step-num">01</div>
+            <h3>Đăng ký tài khoản</h3>
+            <p>Tạo tài khoản bằng Email &amp; mật khẩu ngay ở khung phía trên. Tài khoản được lưu bảo mật trên <b>Supabase</b> và dùng chung cho ứng dụng Desktop.</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">02</div>
+            <h3>Tải &amp; Cài bộ cài <code>.msi</code> thành Application</h3>
+            <p>Bấm nút <b>Tải bộ cài Windows (.msi)</b> để tải <code>Rikkei-LMS-AI-Setup.msi</code>, chạy file để cài đặt ứng dụng <b>Rikkei LMS AI</b> ra Desktop &amp; Start Menu (nếu Windows SmartScreen hiện cảnh báo, bấm <b>More info → Run anyway</b>).</p>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">03</div>
+            <h3>Gắn cầu nối vào Chrome chính (1 lần)</h3>
+            <p>Mở ứng dụng, đăng nhập tài khoản vừa tạo rồi bấm <b>Cài cầu nối Chrome</b> (app tự copy sẵn đường dẫn thư mục <code>RikkeiLmsAiBridge</code>).</p>
+            <ol class="mini-steps">
+              <li>Mở trên Chrome: <button type="button" class="copy-chip mono" data-copy="chrome://extensions">chrome://extensions (Copy)</button></li>
+              <li>Bật công tắc <b>Developer mode</b> (góc trên bên phải).</li>
+              <li>Bấm <b>Load unpacked</b> → dán đường dẫn vừa copy → <b>Select Folder</b>.</li>
+              <li>Quay lại tab Rikkei LMS bấm <b>F5</b> — app sẽ tự hiện xanh <b>Chrome chính • Có Token</b>!</li>
+            </ol>
+          </div>
+
+          <div class="step-card">
+            <div class="step-num">04</div>
+            <h3>Dán Gemini API Key &amp; Sử dụng</h3>
+            <p>Lấy miễn phí Gemini API Key tại <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>, dán vào mục <b>Cấu hình Google AI (Gemini)</b> trong app, để model <b>Auto</b> và bắt đầu sử dụng!</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section" id="faq-section">
+      <div class="container">
+        <div class="section-head">
+          <h2>Câu hỏi thường gặp</h2>
+        </div>
+        <div class="faq-list">
+          <details class="faq-item" open>
+            <summary>Extension cầu nối có hiển thị gì trên trình duyệt không?</summary>
+            <p>Không. <b>Rikkei LMS AI Bridge</b> là cầu nối thuần túy, không có popup hay giao diện thừa trên trang web — toàn bộ thao tác thực hiện gọn trong cửa sổ App Desktop.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Vì sao khi chạy Bước 3 (Bài đọc) app báo đợi HTTP 429?</summary>
+            <p>Server Rikkei LMS quy định thời gian đọc tối thiểu cho mỗi bài. Khi gặp HTTP 429, app tự đọc số giây còn lại, đếm ngược và tự động nộp lại đúng lúc.</p>
+          </details>
+          <details class="faq-item">
+            <summary>Khi có bản cập nhật mới tôi có phải tải lại tay không?</summary>
+            <p>Không. App sẽ tự thông báo phiên bản mới khi bạn mở lên, tải bản vá chạy ngầm và tự cập nhật lên phiên bản mới nhất.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>© 2026 <b>Rikkei LMS AI</b> — Developed by <b class="mono">27NETTEAMxBI</b></span>
+      <a href="https://github.com/kienquyet1201/LMS-AI-RIKKEI" target="_blank" rel="noopener">GitHub Releases</a>
+    </div>
+  </footer>
+
+  <script src="config.js?v=174"></script>
+  <script src="app.js?v=174"></script>
+</body>
+</html>

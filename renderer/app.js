@@ -36,6 +36,7 @@
     btnPin: document.getElementById('btn-pin'),
     btnTheme: document.getElementById('btn-theme'),
     chromeStatus: document.getElementById('chrome-status'),
+    btnSetupBridge: document.getElementById('btn-setup-bridge'),
     btnLaunchChrome: document.getElementById('btn-launch-chrome'),
     btnRefreshTabs: document.getElementById('btn-refresh-tabs'),
     chromeTabSelect: document.getElementById('chrome-tab-select'),
@@ -53,7 +54,6 @@
     authTabLogin: document.getElementById('auth-tab-login'),
     authTabRegister: document.getElementById('auth-tab-register'),
     authForm: document.getElementById('auth-form'),
-    authUsername: document.getElementById('auth-username'),
     authFullname: document.getElementById('auth-fullname'),
     authEmail: document.getElementById('auth-email'),
     authPassword: document.getElementById('auth-password'),
@@ -62,11 +62,8 @@
     authError: document.getElementById('auth-error'),
     btnAuthSubmit: document.getElementById('btn-auth-submit'),
     authDbDetails: document.getElementById('auth-db-details'),
-    dbHost: document.getElementById('db-host'),
-    dbPort: document.getElementById('db-port'),
-    dbUser: document.getElementById('db-user'),
-    dbPass: document.getElementById('db-pass'),
-    dbName: document.getElementById('db-name'),
+    sbUrl: document.getElementById('sb-url'),
+    sbAnonKey: document.getElementById('sb-anon-key'),
     btnDbTest: document.getElementById('btn-db-test'),
     dbTestMsg: document.getElementById('db-test-msg'),
     updateOverlay: document.getElementById('update-overlay'),
@@ -160,6 +157,10 @@
   };
 
   const getActiveWsUrl = () => el.chromeTabSelect.value || state.selectedWsUrl || '';
+  const getBridgeTabId = (wsUrl = getActiveWsUrl()) => {
+    const m = String(wsUrl || '').match(/^bridge:\/\/tab\/(\d+)$/);
+    return m ? Number(m[1]) : null;
+  };
   const getAuthToken = () => el.manualToken.value.trim() || state.capturedToken || '';
 
   const runner = new window.DesktopLmsRunner({
@@ -319,7 +320,14 @@
     const wsUrl = getActiveWsUrl();
     if (!wsUrl) return;
     try {
-      const meta = await evalInSelectedTab(CHROME_SYNC_META_SCRIPT);
+      const bridgeTabId = getBridgeTabId(wsUrl);
+      let meta = null;
+      if (bridgeTabId !== null) {
+        const bRes = await api.sendBridgeTabCmd(bridgeTabId, 'BRIDGE_SYNC_META');
+        if (bRes?.ok) meta = bRes.meta;
+      } else {
+        meta = await evalInSelectedTab(CHROME_SYNC_META_SCRIPT);
+      }
       if (!meta) return;
 
       const prevCourseId = state.courseId;
@@ -391,8 +399,13 @@
       }
 
       const tokenTag = getAuthToken() ? ' • Có Token' : '';
+      const isBridge = getBridgeTabId(wsUrl) !== null;
       const lmsCount = state.tabs.filter((t) => t.isLms).length;
-      setPill(el.chromeStatus, 'ok', `${lmsCount ? 'LMS' : 'Chrome'}${tokenTag}`);
+      setPill(
+        el.chromeStatus,
+        'ok',
+        `${isBridge ? 'Chrome chính' : lmsCount ? 'LMS' : 'Chrome'}${tokenTag}`
+      );
       syncButtons();
     } catch (err) {
       if (!silent) log('ERR', err.message);
@@ -761,7 +774,13 @@
 
   async function scanQuizDom() {
     setPill(el.quizStatus, 'info', 'Đang quét DOM...');
-    const res = await evalInSelectedTab(CHROME_SCAN_QUIZ_SCRIPT);
+    const bridgeTabId = getBridgeTabId();
+    let res = null;
+    if (bridgeTabId !== null) {
+      res = await api.sendBridgeTabCmd(bridgeTabId, 'BRIDGE_SCAN_QUIZ_DOM');
+    } else {
+      res = await evalInSelectedTab(CHROME_SCAN_QUIZ_SCRIPT);
+    }
     if (!res?.ok) {
       setPill(el.quizStatus, 'err', 'Không thấy đề');
       throw new Error(res?.error || 'Không quét được Quiz trên tab Chrome.');
@@ -808,9 +827,9 @@
 
     const prompt = [
       'Bạn là chuyên gia giải trắc nghiệm lập trình & khoa học máy tính trên Rikkei LMS.',
-      'Phân tích kỹ từng câu (trace code & đọc ảnh đính kèm nếu có) và chọn đáp án đúng nhất.',
+      'Phân tích kỹ từng câu (trace code, con trỏ, độ phức tạp & đọc ảnh đính kèm nếu có) rồi ghi suy luận ngắn vào "reason" TRƯỚC khi chốt "selectedOptionIds" để đạt độ chính xác >= 90-100%.',
       'Giữ đúng nguyên chuỗi "questionId" và "optionId".',
-      'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","selectedOptionIds":["..."]}]}',
+      'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","reason":"...","selectedOptionIds":["..."]}]}',
       `TIÊU ĐỀ: ${state.quizData.title || ''}`,
       JSON.stringify(jsonQs, null, 2)
     ].join('\n');
@@ -831,7 +850,7 @@
     const res = await api.generateGemini({
       apiKey, model: el.aiModel.value || 'auto', prompt,
       parts: imageParts.length ? [{ text: prompt }, ...imageParts] : undefined,
-      temperature: 0.1
+      temperature: 0.0
     });
     if (!res.ok) throw new Error(res.error || 'Gemini API lỗi.');
     if (res.usedModel) { state.usedModel = res.usedModel; updateAiPill(); }
@@ -856,6 +875,26 @@
   }
 
   async function applyQuizToChrome() {
+    const bridgeTabId = getBridgeTabId();
+    const submitOnPage = Boolean(el.quizAutoSubmit.checked);
+
+    if (bridgeTabId !== null) {
+      setPill(el.quizStatus, 'info', 'Đang tick Chrome...');
+      const res = await api.sendBridgeTabCmd(bridgeTabId, 'BRIDGE_APPLY_QUIZ_DOM', {
+        selectedAnswers: state.selectedAnswers || {},
+        submitOnPage
+      });
+      if (!res?.ok) throw new Error(res?.error || 'Không thể tick lên Chrome.');
+      setPill(el.quizStatus, 'ok', res.submittedOnPage ? 'Đã nộp' : `Đã tick ${res.appliedCount}`);
+      log(
+        'OK',
+        res.submittedOnPage
+          ? `Đã tick ${res.appliedCount} câu & bấm Nộp bài!`
+          : `Đã tick ${res.appliedCount} câu lên Chrome chính.`
+      );
+      return;
+    }
+
     const questions = state.quizData?.questions || [];
     const planPairs = [];
     for (const q of questions) {
@@ -865,7 +904,7 @@
     }
     if (!planPairs.length) throw new Error('Chưa có đáp án nào để tick lên Chrome.');
     setPill(el.quizStatus, 'info', 'Đang tick Chrome...');
-    const res = await evalInSelectedTab(buildApplyQuizScript(planPairs, Boolean(el.quizAutoSubmit.checked)));
+    const res = await evalInSelectedTab(buildApplyQuizScript(planPairs, submitOnPage));
     if (!res?.ok) throw new Error(res?.error || 'Không thể tick lên Chrome.');
     setPill(el.quizStatus, 'ok', res.submitted ? 'Đã nộp' : `Đã tick ${res.appliedCount}`);
     log('OK', res.submitted ? `Đã tick ${res.appliedCount} câu & bấm Nộp bài!` : `Đã tick ${res.appliedCount} câu lên Chrome.`);
@@ -878,7 +917,7 @@
     const scoreText = res.score !== null && res.score !== undefined ? `${res.score}%` : '';
     if (res.passed === false) {
       setPill(el.quizStatus, 'err', `Chưa đạt (${scoreText})`);
-      log('ERR', `Class Quiz CHƯA ĐẠT (${scoreText} < 100%) — HTTP ${res.status}`);
+      log('ERR', `Class Quiz CHƯA ĐẠT (${scoreText} < 90%) — HTTP ${res.status}`);
     } else {
       setPill(el.quizStatus, 'ok', scoreText ? `ĐẠT (${scoreText})` : 'Đã POST nộp');
       log('OK', `Class Quiz ĐẠT! HTTP ${res.status}${scoreText ? ` | Điểm: ${scoreText}` : ''}`);
@@ -915,7 +954,7 @@
   }
 
   // =========================================================================
-  // LOCAL MYSQL AUTH GATE
+  // SUPABASE AUTH GATE
   // =========================================================================
   let authMode = 'login'; // 'login' | 'register'
 
@@ -925,7 +964,6 @@
     el.authTabLogin.classList.toggle('active', !isReg);
     el.authTabRegister.classList.toggle('active', isReg);
     el.authFullname.hidden = !isReg;
-    el.authEmail.hidden = !isReg;
     el.authRememberRow.hidden = isReg;
     el.btnAuthSubmit.textContent = isReg ? 'Đăng ký & Đăng nhập' : 'Đăng nhập';
     el.authError.hidden = true;
@@ -935,22 +973,20 @@
     if (user) {
       el.authOverlay.hidden = true;
       el.userStrip.hidden = false;
-      el.userDisplayName.textContent = user.fullName
-        ? `${user.fullName} (@${user.username})`
-        : `@${user.username}`;
-      log('OK', `Đã đăng nhập tài khoản @${user.username} (MySQL cục bộ).`);
+      el.userDisplayName.textContent = user.fullName || user.email || 'User';
+      if (typeof user.notes === 'string' && user.notes.trim() && !el.notesEditor.value.trim()) {
+        el.notesEditor.value = user.notes;
+      }
+      log('OK', `Đã đăng nhập ${user.email || user.fullName} (Supabase).`);
     } else {
       el.userStrip.hidden = true;
       el.authOverlay.hidden = false;
     }
   };
 
-  const readDbFormConfig = () => ({
-    host: el.dbHost.value.trim() || '127.0.0.1',
-    port: Number(el.dbPort.value) || 3306,
-    user: el.dbUser.value.trim() || 'root',
-    password: el.dbPass.value,
-    database: el.dbName.value.trim() || 'rikkei_lms_ai'
+  const readSupabaseFormConfig = () => ({
+    url: el.sbUrl.value.trim(),
+    anonKey: el.sbAnonKey.value.trim()
   });
 
   el.authTabLogin.addEventListener('click', () => setAuthMode('login'));
@@ -960,15 +996,15 @@
     el.btnDbTest.disabled = true;
     el.dbTestMsg.hidden = false;
     el.dbTestMsg.className = 'auth-db-msg';
-    el.dbTestMsg.textContent = 'Đang kết nối MySQL & khởi tạo bảng...';
+    el.dbTestMsg.textContent = 'Đang kiểm tra kết nối Supabase...';
     try {
-      const res = await api.authTestDb(readDbFormConfig());
+      const res = await api.authTestDb(readSupabaseFormConfig());
       if (res?.ok) {
-        el.dbTestMsg.className = 'auth-db-msg is-ok';
-        el.dbTestMsg.textContent = `Kết nối thành công MySQL (${res.host}/${res.database}) — hiện có ${res.totalUsers} tài khoản.`;
+        el.dbTestMsg.className = res.hasSchema ? 'auth-db-msg is-ok' : 'auth-db-msg';
+        el.dbTestMsg.textContent = res.message || 'Kết nối Supabase thành công!';
       } else {
         el.dbTestMsg.className = 'auth-db-msg is-err';
-        el.dbTestMsg.textContent = res?.error || 'Không kết nối được MySQL.';
+        el.dbTestMsg.textContent = res?.error || 'Không kết nối được Supabase.';
       }
     } finally {
       el.btnDbTest.disabled = false;
@@ -980,19 +1016,18 @@
     el.authError.hidden = true;
     el.btnAuthSubmit.disabled = true;
     const prevText = el.btnAuthSubmit.textContent;
-    el.btnAuthSubmit.textContent = 'Đang xác thực MySQL...';
+    el.btnAuthSubmit.textContent = 'Đang xác thực Supabase...';
     try {
-      await api.authSaveConfig(readDbFormConfig());
+      await api.authSaveConfig(readSupabaseFormConfig());
       const res =
         authMode === 'register'
           ? await api.authRegister({
-              username: el.authUsername.value.trim(),
-              fullName: el.authFullname.value.trim(),
               email: el.authEmail.value.trim(),
+              fullName: el.authFullname.value.trim(),
               password: el.authPassword.value
             })
           : await api.authLogin({
-              username: el.authUsername.value.trim(),
+              email: el.authEmail.value.trim(),
               password: el.authPassword.value,
               remember: el.authRemember.checked
             });
@@ -1000,10 +1035,19 @@
       if (res?.ok && res.user) {
         el.authPassword.value = '';
         applyLoggedInUser(res.user);
+        if (authMode === 'register' && !state.chromeConnected && api.setupBridgeExtension) {
+          const setupRes = await api.setupBridgeExtension({ openFolder: true });
+          if (setupRes?.ok) {
+            log(
+              'OK',
+              `Đã xuất sẵn cầu nối Chrome tại: ${setupRes.dir} (đã copy đường dẫn). Mở chrome://extensions → bật Developer mode → Load unpacked → chọn thư mục trên!`
+            );
+          }
+        }
       } else {
         el.authError.hidden = false;
         el.authError.textContent = res?.error || 'Xác thực thất bại.';
-        if (/mysql|kết nối/i.test(res?.error || '')) {
+        if (/supabase|url|key|kết nối/i.test(res?.error || '')) {
           el.authDbDetails.open = true;
         }
       }
@@ -1118,6 +1162,18 @@
     state.theme = state.theme === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', state.theme);
     api.setSettings({ theme: state.theme });
+  });
+
+  el.btnSetupBridge.addEventListener('click', async () => {
+    const res = await api.setupBridgeExtension({ openFolder: true });
+    if (!res?.ok) {
+      log('ERR', res?.error || 'Không xuất được gói cầu nối Chrome.');
+      return;
+    }
+    log(
+      'OK',
+      `Đã xuất cầu nối Chrome (không giao diện) tại: ${res.dir} (đã copy đường dẫn). Vào chrome://extensions → bật Developer mode → Load unpacked → dán đường dẫn này là xong!`
+    );
   });
 
   el.btnLaunchChrome.addEventListener('click', async () => {
@@ -1253,7 +1309,14 @@
     setBusy(true);
     setPill(el.summaryStatus, 'info', 'Đang đọc Chrome...');
     try {
-      const page = await evalInSelectedTab(CHROME_EXTRACT_PAGE_SCRIPT);
+      const bridgeTabId = getBridgeTabId();
+      let page = null;
+      if (bridgeTabId !== null) {
+        const bRes = await api.sendBridgeTabCmd(bridgeTabId, 'BRIDGE_EXTRACT_PAGE');
+        if (bRes?.ok) page = bRes.page;
+      } else {
+        page = await evalInSelectedTab(CHROME_EXTRACT_PAGE_SCRIPT);
+      }
       if (!page?.text || page.text.length < 40) throw new Error('Tab Chrome chưa có đủ nội dung bài học.');
       setPill(el.summaryStatus, 'info', 'AI đang tóm tắt...');
       const prompt = [
@@ -1294,7 +1357,11 @@
   let notesTimer = null;
   el.notesEditor.addEventListener('input', () => {
     clearTimeout(notesTimer);
-    notesTimer = setTimeout(() => api.setSettings({ notes: el.notesEditor.value }), 400);
+    notesTimer = setTimeout(() => {
+      const txt = el.notesEditor.value;
+      api.setSettings({ notes: txt });
+      api.authSyncNotes?.(txt);
+    }, 600);
   });
 
   el.btnExportNotes.addEventListener('click', () => {
@@ -1329,15 +1396,15 @@
     }
     if (typeof saved.notes === 'string') el.notesEditor.value = saved.notes;
 
-    // Tải cấu hình MySQL & kiểm tra phiên đăng nhập cục bộ
+    // Tải cấu hình Supabase & kiểm tra phiên đăng nhập
     try {
-      const dbCfg = await api.authGetConfig();
-      if (dbCfg) {
-        el.dbHost.value = dbCfg.host || '127.0.0.1';
-        el.dbPort.value = dbCfg.port || 3306;
-        el.dbUser.value = dbCfg.user || 'root';
-        el.dbPass.value = dbCfg.password || '';
-        el.dbName.value = dbCfg.database || 'rikkei_lms_ai';
+      const sbCfg = await api.authGetConfig();
+      if (sbCfg) {
+        el.sbUrl.value = sbCfg.url || '';
+        el.sbAnonKey.value = sbCfg.anonKey || '';
+        if (!sbCfg.url || !sbCfg.anonKey) {
+          el.authDbDetails.open = true;
+        }
       }
       const sess = await api.authSession();
       if (sess?.ok && sess.user) {

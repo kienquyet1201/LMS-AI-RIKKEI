@@ -25,7 +25,7 @@
     <main class="main-body">
       <!-- Logged-in Account Bar -->
       <div class="user-strip" id="user-strip" hidden>
-        <span class="user-strip-info">Tài khoản: <b id="user-display-name"></b> <span class="mono" style="color:var(--text-muted);">(MySQL Local)</span></span>
+        <span class="user-strip-info">Tài khoản: <b id="user-display-name"></b> <span class="mono" style="color:var(--text-muted);">(Supabase)</span></span>
         <button id="btn-logout" class="btn btn-secondary btn-sm">Đăng xuất</button>
       </div>
 
@@ -36,8 +36,9 @@
           <span id="chrome-status" class="pill pill-idle">Chưa kết nối</span>
         </div>
         <div class="row">
-          <button id="btn-launch-chrome" class="btn btn-primary btn-sm" style="flex:1;">Mở Chrome LMS</button>
+          <button id="btn-setup-bridge" class="btn btn-primary btn-sm" style="flex:1;" title="Xuất gói Extension cầu nối (không giao diện) để gắn 1 lần vào Chrome chính">Cài cầu nối Chrome</button>
           <button id="btn-refresh-tabs" class="btn btn-secondary btn-sm" title="Quét lại tab Chrome & đồng bộ Token">↻ Đồng bộ</button>
+          <button id="btn-launch-chrome" class="btn btn-secondary btn-sm" title="Mở cửa sổ Chrome LMS riêng (dự phòng)">Chrome riêng</button>
         </div>
         <select id="chrome-tab-select" class="select mono">
           <option value="">(Chưa có tab Chrome — bấm "Mở Chrome LMS")</option>
@@ -202,14 +203,14 @@
     </main>
   </div>
 
-  <!-- Local MySQL Login / Register Gate Overlay -->
+  <!-- Supabase Login / Register Gate Overlay -->
   <div id="auth-overlay" class="auth-overlay">
     <div class="auth-modal">
       <div class="auth-brand">
         <img class="brand-logo" src="../assets/icon.svg" alt="27NETTEAMxBI Logo" />
         <div>
           <div class="auth-title">Rikkei LMS AI Desktop</div>
-          <div class="auth-sub">by 27NETTEAMxBI • Xác thực MySQL cục bộ</div>
+          <div class="auth-sub">by 27NETTEAMxBI • Xác thực &amp; Lưu trữ Supabase</div>
         </div>
       </div>
 
@@ -219,9 +220,8 @@
       </div>
 
       <form id="auth-form" class="auth-form">
-        <input id="auth-username" class="input" type="text" placeholder="Tên đăng nhập (3-32 ký tự)" required autocomplete="username" />
+        <input id="auth-email" class="input" type="email" placeholder="Email đăng nhập" required autocomplete="email" />
         <input id="auth-fullname" class="input" type="text" placeholder="Họ và tên" hidden />
-        <input id="auth-email" class="input" type="email" placeholder="Email (không bắt buộc)" hidden />
         <input id="auth-password" class="input" type="password" placeholder="Mật khẩu (tối thiểu 6 ký tự)" required autocomplete="current-password" />
         <label class="check-row" id="auth-remember-row">
           <input id="auth-remember" type="checkbox" checked />
@@ -231,17 +231,14 @@
         <button id="btn-auth-submit" class="btn btn-primary" type="submit" style="width:100%;">Đăng nhập</button>
       </form>
 
-      <details class="auth-db-box" id="auth-db-details">
-        <summary class="auth-db-summary">⚙ Cấu hình MySQL trên máy của bạn</summary>
-        <div class="auth-db-grid">
-          <input id="db-host" class="input mono" type="text" placeholder="Host (127.0.0.1)" />
-          <input id="db-port" class="input mono" type="number" placeholder="Port (3306)" />
-          <input id="db-user" class="input mono" type="text" placeholder="User (root)" />
-          <input id="db-pass" class="input mono" type="password" placeholder="Password (để trống nếu không có)" />
-          <input id="db-name" class="input mono" type="text" placeholder="Database (rikkei_lms_ai)" style="grid-column:span 2;" />
+      <details class="auth-db-box" id="auth-db-details" hidden>
+        <summary class="auth-db-summary">⚙ Cấu hình Supabase (Project URL &amp; Publishable Key)</summary>
+        <div class="auth-form" style="margin-top:8px;">
+          <input id="sb-url" class="input mono" type="text" placeholder="Supabase URL (https://xxxx.supabase.co)" />
+          <input id="sb-anon-key" class="input mono" type="password" placeholder="Publishable Key (sb_publishable_... hoặc eyJ...)" />
         </div>
         <div class="row" style="margin-top:6px;">
-          <button id="btn-db-test" class="btn btn-secondary btn-sm" type="button" style="flex:1;">Kiểm tra &amp; Tạo bảng MySQL</button>
+          <button id="btn-db-test" class="btn btn-secondary btn-sm" type="button" style="flex:1;">Kiểm tra kết nối Supabase</button>
         </div>
         <div id="db-test-msg" class="auth-db-msg" hidden></div>
       </details>

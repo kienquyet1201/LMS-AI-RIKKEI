@@ -294,13 +294,14 @@
         '2. MULTIPLE_CHOICE: "selectedOptionIds" chứa tất cả optionId đúng.',
         '3. ORDERING_DRAG_DROP (Sắp xếp thành câu / kéo thả vào Ô 1, Ô 2, Ô 3, ...): ghép đầy đủ các mảnh thành câu hoàn chỉnh đúng ngữ pháp (chú ý chỗ trống ____ và trợ từ tiếng Nhật は/が/を/に/で/の, đuôi です/ます). Mảng "selectedOptionIds" PHẢI chứa TẤT CẢ optionId theo ĐÚNG THỨ TỰ từ Ô 1 -> Ô cuối.',
         '4. FILL_TEXT: trả về "textAnswer".',
-        'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","selectedOptionIds":["..."],"textAnswer":""}]}',
+        '- Với mỗi câu, hãy ghi suy luận ngắn gọn vào "reason" TRƯỚC khi chốt "selectedOptionIds" để đảm bảo độ chính xác >= 90-100%.',
+        'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","reason":"...","selectedOptionIds":["..."],"textAnswer":""}]}',
         `TIÊU ĐỀ: ${title}`,
         readingText ? `TÀI LIỆU:\n${readingText.slice(0, 12000)}` : '',
         `CÂU HỎI:\n${JSON.stringify(normQs.map(({ isOrdering, isText, ...rest }) => rest), null, 2)}`
       ].join('\n');
 
-      const res = await this.api.generateGemini({ apiKey: ai.apiKey, model: ai.model || 'auto', prompt, temperature: 0.1 });
+      const res = await this.api.generateGemini({ apiKey: ai.apiKey, model: ai.model || 'auto', prompt, temperature: 0.0 });
       if (!res.ok) throw new Error(res.error || 'Gemini lỗi khi giải Quiz.');
       if (res.usedModel) this.onModelUsed(res.usedModel);
       const parsed = parseJsonLoose(res.text);
@@ -533,9 +534,9 @@
           const readingRequired = !noReading && Boolean(lessonObj.completionSettings?.reading?.isRequired);
           const prevQuizScore = Number(progQuiz.bestScore ?? progQuiz.score);
           const alreadyPassedQuiz =
-            Boolean(progQuiz.done) && (!Number.isFinite(prevQuizScore) || prevQuizScore >= 100);
+            Boolean(progQuiz.done) && (!Number.isFinite(prevQuizScore) || prevQuizScore >= 90);
           if (alreadyPassedQuiz) {
-            this.onLog('INFO', `Bước 4 (Quiz): Đã đạt từ trước (${progQuiz.bestScore ?? 100}% >= 100%).`);
+            this.onLog('INFO', `Bước 4 (Quiz): Đã đạt từ trước (${progQuiz.bestScore ?? 100}% >= 90%).`);
           } else if (readingRequired && !readingPassed) {
             this.onLog('INFO', 'Bước 4 (Quiz): Bỏ qua vì Bài đọc chưa đạt.');
           } else if (!quizId) {
@@ -549,7 +550,7 @@
               } else {
                 const qData = qRes.data?.data ?? qRes.data ?? {};
                 const qs = qData.questions || [];
-                const requiredPct = Math.max(100, Number(qData.passThreshold) || 100);
+                const requiredPct = Math.max(90, Number(qData.passThreshold) || 90);
                 if (qs.length) {
                   this.onLog('INFO', `Bước 4 (Quiz): Gemini đang giải ${qs.length} câu...`);
                   const solved = await this._solveQuizAI(lesson.title, readingText, qs);
@@ -675,7 +676,7 @@
       if (!Number.isFinite(scorePct) && Number.isFinite(Number(r.correctAnswersCount)) && Number(r.totalQuestionsCount) > 0) {
         scorePct = Math.round((Number(r.correctAnswersCount) / Number(r.totalQuestionsCount)) * 100);
       }
-      const passed = Number.isFinite(scorePct) ? scorePct >= 100 : true;
+      const passed = Number.isFinite(scorePct) ? scorePct >= 90 : true;
       return {
         ok: true,
         passed,
