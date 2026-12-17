@@ -11,7 +11,7 @@
     <!-- Compact Header -->
     <header class="topbar">
       <div class="topbar-brand">
-        <img class="brand-logo" src="../assets/icon.svg" alt="27NETTEAMxBI Logo" />
+        <img class="brand-logo" src="icon.svg" alt="27NETTEAMxBI Logo" />
         <span class="brand-name">Rikkei LMS AI</span>
         <span class="brand-tag">27NETTEAMxBI</span>
       </div>
@@ -94,12 +94,12 @@
               <option value="__current__">Session hiện tại (chưa tải)</option>
             </select>
           </div>
-          <div class="row" style="justify-content:space-between;">
+          <div class="row session-opts-row">
             <label class="check-row"><input id="skip-completed" type="checkbox" checked /><span>Bỏ qua đã xong</span></label>
             <label class="check-row"><input id="skip-locked" type="checkbox" checked /><span>Bỏ qua bị khóa</span></label>
-            <div class="row" style="gap:4px;">
+            <div class="row delay-wrap">
               <span class="mono" style="color:var(--text-muted);">Delay:</span>
-              <input id="delay-ms" class="input mono" type="number" min="800" step="250" value="2500" style="width:68px;text-align:center;" />
+              <input id="delay-ms" class="input mono delay-input" type="number" min="800" step="250" value="2500" />
             </div>
           </div>
         </div>
@@ -207,7 +207,7 @@
   <div id="auth-overlay" class="auth-overlay">
     <div class="auth-modal">
       <div class="auth-brand">
-        <img class="brand-logo" src="../assets/icon.svg" alt="27NETTEAMxBI Logo" />
+        <img class="brand-logo" src="icon.svg" alt="27NETTEAMxBI Logo" />
         <div>
           <div class="auth-title">Rikkei LMS AI Desktop</div>
           <div class="auth-sub">by 27NETTEAMxBI • Xác thực &amp; Lưu trữ Supabase</div>

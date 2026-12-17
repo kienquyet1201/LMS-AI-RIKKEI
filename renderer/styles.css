@@ -64,12 +64,12 @@ body {
 }
 
 .topbar {
-  height: 46px;
+  height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 0 12px;
+  gap: 6px;
+  padding: 0 10px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
@@ -78,37 +78,48 @@ body {
 .topbar-brand {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand-logo {
   width: 22px;
   height: 22px;
   border-radius: 6px;
+  flex-shrink: 0;
+  display: block;
+  object-fit: contain;
 }
 
 .brand-name {
   font-weight: 700;
-  font-size: 13px;
+  font-size: 12.5px;
   white-space: nowrap;
 }
 
 .brand-tag {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
   color: var(--accent);
   background: var(--accent-soft);
   border: 1px solid var(--accent);
   border-radius: 999px;
-  padding: 1px 6px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .topbar-actions {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
+}
+
+.topbar-actions .btn-sm {
+  padding: 4px 7px;
+  font-size: 11px;
 }
 
 .main-body {
@@ -116,19 +127,36 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  overflow: hidden;
+  gap: 7px;
+  padding: 8px 10px 10px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* Sleek scrollbars matching Dark/Light theme */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
 }
 
 .card {
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 9px 10px;
+  padding: 8px 9px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
@@ -160,18 +188,37 @@ body {
 .input,
 .select {
   width: 100%;
-  padding: 6px 9px;
+  min-width: 0;
+  padding: 5px 8px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--bg-inset);
   color: var(--text-primary);
   font-size: 12px;
   outline: none;
+  transition: border-color 140ms ease;
 }
 
 .input:focus,
 .select:focus {
   border-color: var(--accent);
+}
+
+.session-opts-row {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 5px;
+}
+
+.delay-wrap {
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.delay-input {
+  width: 64px;
+  text-align: center;
+  padding: 4px 6px;
 }
 
 .mono {
@@ -191,15 +238,16 @@ body {
   font-size: 11.5px;
   cursor: pointer;
   white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
 }
 
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .btn-sm {
-  padding: 5px 9px;
+  padding: 5px 8px;
   font-size: 11.5px;
 }
 
@@ -260,10 +308,18 @@ body {
 .check-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   font-size: 11.5px;
   color: var(--text-secondary);
   cursor: pointer;
+  user-select: none;
+}
+
+.check-row input[type='checkbox'],
+.lesson-row input[type='checkbox'] {
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 0;
 }
 
 .tabs {
@@ -271,7 +327,7 @@ body {
   grid-template-columns: repeat(3, 1fr);
   gap: 4px;
   background: var(--bg-inset);
-  padding: 4px;
+  padding: 3px;
   border-radius: 10px;
   border: 1px solid var(--border);
   flex-shrink: 0;
@@ -284,10 +340,24 @@ body {
 .config-details > summary {
   list-style: none;
   cursor: pointer;
+  user-select: none;
 }
 
 .config-details > summary::-webkit-details-marker {
   display: none;
+}
+
+.config-details > summary .card-title::before {
+  content: '▸';
+  display: inline-block;
+  margin-right: 5px;
+  color: var(--text-muted);
+  transition: transform 150ms ease;
+}
+
+.config-details[open] > summary .card-title::before {
+  transform: rotate(90deg);
+  color: var(--accent);
 }
 
 .config-inner {
@@ -302,6 +372,11 @@ body {
   background: var(--err-soft);
   border-color: var(--err);
   color: var(--err);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: var(--err);
+  color: #ffffff;
 }
 
 .lesson-row {
@@ -357,9 +432,14 @@ body {
   color: var(--text-muted);
   font-weight: 600;
   font-size: 11.5px;
-  padding: 6px 4px;
+  padding: 5px 4px;
   border-radius: 7px;
   cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.tab-btn:hover:not(.active) {
+  color: var(--text-primary);
 }
 
 .tab-btn.active {
@@ -370,8 +450,8 @@ body {
 .tab-pane {
   display: none;
   flex-direction: column;
-  gap: 8px;
-  flex: 1;
+  gap: 7px;
+  flex: 1 0 auto;
   min-height: 0;
 }
 
@@ -380,12 +460,13 @@ body {
 }
 
 .scroll-area {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 92px;
+  min-height: 88px;
+  max-height: clamp(140px, 36vh, 380px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   padding-right: 2px;
 }
 
@@ -476,12 +557,13 @@ body {
 }
 
 .notes-card {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
+  min-height: 180px;
 }
 
 .notes-editor {
   flex: 1;
+  min-height: 130px;
   width: 100%;
   resize: none;
   border-radius: 8px;
@@ -496,9 +578,11 @@ body {
 }
 
 .console-box {
-  height: 76px;
+  height: 78px;
+  min-height: 78px;
   flex-shrink: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   background: var(--bg-inset);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -507,6 +591,7 @@ body {
   font-size: 10.5px;
   line-height: 1.45;
   color: var(--text-muted);
+  word-break: break-word;
 }
 
 .log-ok { color: var(--ok); }
@@ -518,12 +603,19 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 5px 9px;
   border-radius: 9px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   font-size: 11.5px;
   flex-shrink: 0;
+}
+
+.user-strip-info {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .user-strip[hidden],
@@ -716,4 +808,10 @@ body {
   flex-direction: column;
   gap: 6px;
   margin-top: 2px;
+}
+
+@media (max-width: 420px) {
+  .brand-tag {
+    display: none;
+  }
 }
