@@ -815,3 +815,12 @@ body {
     display: none;
   }
 }
+
+/* Mini-bar mode when pinned */
+body.is-mini-pinned .main-body {
+  display: none !important;
+}
+
+body.is-mini-pinned .topbar {
+  border-bottom: none;
+}

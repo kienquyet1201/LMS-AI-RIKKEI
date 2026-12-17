@@ -434,7 +434,7 @@ async function launchChromeForLms(targetUrl = LMS_HOME_URL) {
   }
   return {
     ok: false,
-    error: `Đã mở Chrome nhưng cổng CDP (${DEFAULT_CDP_PORT}) chưa phản hồi sau 10 giây. Hãy đợi Chrome mở xong rồi bấm "↻ Đồng bộ".`
+    error: 'Đã mở Chrome riêng nhưng chưa kết nối được sau 10 giây. Hãy đợi Chrome tải xong rồi bấm "↻ Đồng bộ".'
   };
 }
 
@@ -829,16 +829,19 @@ async function checkForAppUpdate(overrideUrl = '') {
     if (raw?.tag_name && Array.isArray(raw?.assets)) {
       version = String(raw.tag_name).replace(/^v/i, '').trim();
       const patchAsset = raw.assets.find((a) => /^app-patch\.json$/i.test(a.name || ''));
+      const isPortableRuntime = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+      const msiAsset = raw.assets.find((a) => /\.msi$/i.test(a.name || ''));
       const exeAsset =
         raw.assets.find((a) => /portable.*\.exe$/i.test(a.name || '')) ||
         raw.assets.find((a) => /\.exe$/i.test(a.name || ''));
+      const preferredFullAsset = isPortableRuntime ? (exeAsset || msiAsset) : (msiAsset || exeAsset);
       patchUrl = patchAsset?.browser_download_url || '';
-      downloadUrl = exeAsset?.browser_download_url || '';
+      downloadUrl = preferredFullAsset?.browser_download_url || '';
       const bodyStr = String(raw.body || '');
       forceFullExe = /\[FULL\]/i.test(bodyStr);
       changelog = bodyStr
         .split(/\r?\n/)
-        .map((l) => l.replace(/^[-*•]\s*/, '').trim())
+        .map((l) => l.replace(/\[FULL\]/gi, '').replace(/^[-*•]\s*/, '').trim())
         .filter(Boolean);
       releaseDate = String(raw.published_at || '').slice(0, 10);
     } else {
@@ -902,7 +905,7 @@ async function applyFastPatchUpdate(info) {
   sendToRenderer('update:progress', {
     stage: 'downloading',
     pct: 20,
-    text: `Đang tải bản vá siêu tốc v${info.version} (~50 KB)...`
+    text: `Đang tải bản cập nhật v${info.version}...`
   });
 
   const res = await fetchWithTimeout(
@@ -913,17 +916,17 @@ async function applyFastPatchUpdate(info) {
     },
     15000
   );
-  if (!res.ok) throw new Error(`Tải bản vá thất bại (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(`Tải bản cập nhật thất bại (mã ${res.status})`);
   const patch = await res.json();
   const files = patch?.files;
   if (!files || typeof files !== 'object' || !files['index.html']) {
-    throw new Error('Gói app-patch.json không hợp lệ (thiếu index.html).');
+    throw new Error('Gói cập nhật không hợp lệ.');
   }
 
   sendToRenderer('update:progress', {
     stage: 'installing',
     pct: 75,
-    text: `Đang áp dụng bản vá v${info.version}...`
+    text: `Đang cài đặt bản cập nhật v${info.version}...`
   });
 
   const patchRoot = path.join(app.getPath('userData'), 'live-patch', `v${info.version}`);
@@ -988,7 +991,8 @@ async function downloadAndInstallUpdate() {
   }
   const tempDir = path.join(os.tmpdir(), `rikkei-ai-update-${Date.now()}`);
   fs.mkdirSync(tempDir, { recursive: true });
-  const downloadedPath = path.join(tempDir, `Rikkei-LMS-AI-${info.version}.exe`);
+  const urlExt = /\.msi(?:$|\?)/i.test(info.downloadUrl) ? '.msi' : '.exe';
+  const downloadedPath = path.join(tempDir, `Rikkei-LMS-AI-${info.version}${urlExt}`);
 
   try {
     sendToRenderer('update:progress', {
@@ -1173,12 +1177,63 @@ function resolveRendererEntry() {
   return { file: bundled, isLive: false };
 }
 
+let savedNormalBounds = null;
+let isMiniPinned = false;
+const NORMAL_MIN_WIDTH = 380;
+const NORMAL_MIN_HEIGHT = 540;
+const MINI_BAR_CONTENT_HEIGHT = 44;
+
+function applyMiniPinMode(flag) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { ok: false, alwaysOnTop: false, miniPinned: false };
+  }
+  const wantPin = Boolean(flag);
+  if (wantPin) {
+    if (!isMiniPinned) {
+      if (mainWindow.isMaximized()) mainWindow.unmaximize();
+      const b = mainWindow.getBounds();
+      savedNormalBounds = { width: b.width, height: b.height };
+    }
+    const bounds = mainWindow.getBounds();
+    const [, contentH] = mainWindow.getContentSize();
+    const frameH = Math.max(0, bounds.height - contentH);
+    mainWindow.setAlwaysOnTop(true, 'floating');
+    mainWindow.setMinimumSize(NORMAL_MIN_WIDTH, MINI_BAR_CONTENT_HEIGHT);
+    mainWindow.setBounds(
+      {
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: MINI_BAR_CONTENT_HEIGHT + frameH
+      },
+      true
+    );
+    mainWindow.setResizable(false);
+    isMiniPinned = true;
+    return { ok: true, alwaysOnTop: true, miniPinned: true };
+  }
+
+  mainWindow.setAlwaysOnTop(false);
+  mainWindow.setResizable(true);
+  mainWindow.setMinimumSize(NORMAL_MIN_WIDTH, NORMAL_MIN_HEIGHT);
+  if (isMiniPinned) {
+    const cur = mainWindow.getBounds();
+    const targetW = Math.max(NORMAL_MIN_WIDTH, savedNormalBounds?.width || 450);
+    const targetH = Math.max(NORMAL_MIN_HEIGHT, savedNormalBounds?.height || 700);
+    mainWindow.setBounds({ x: cur.x, y: cur.y, width: targetW, height: targetH }, true);
+  }
+  isMiniPinned = false;
+  return { ok: true, alwaysOnTop: false, miniPinned: false };
+}
+
 function createMainWindow() {
+  savedNormalBounds = null;
+  isMiniPinned = false;
   mainWindow = new BrowserWindow({
     width: 450,
     height: 700,
-    minWidth: 380,
-    minHeight: 540,
+    minWidth: NORMAL_MIN_WIDTH,
+    minHeight: NORMAL_MIN_HEIGHT,
     title: 'Rikkei LMS AI — by 27NETTEAMxBI',
     backgroundColor: '#0f1117',
     autoHideMenuBar: true,
@@ -1204,18 +1259,13 @@ function createMainWindow() {
 ipcMain.handle('settings:get', () => readSettings());
 ipcMain.handle('settings:set', (_event, patch) => writeSettings(patch));
 
-ipcMain.handle('window:set-top', (_event, flag) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setAlwaysOnTop(Boolean(flag));
-    return { ok: true, alwaysOnTop: mainWindow.isAlwaysOnTop() };
-  }
-  return { ok: false, alwaysOnTop: false };
-});
+ipcMain.handle('window:set-top', (_event, flag) => applyMiniPinMode(flag));
 
 ipcMain.handle('system:refresh', async (_event, opts = {}) => {
   modelCache.clear();
   modelCooldown.clear();
   if (opts.hardReload && mainWindow && !mainWindow.isDestroyed()) {
+    if (isMiniPinned) applyMiniPinMode(false);
     const entry = resolveRendererEntry();
     await mainWindow.webContents.session.clearCache().catch(() => {});
     await mainWindow.loadFile(entry.file);

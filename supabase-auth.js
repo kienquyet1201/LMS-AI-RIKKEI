@@ -73,10 +73,10 @@ class SupabaseAuthClient {
   _requireConfig() {
     const cfg = this.getConfig();
     if (!cfg.url || !/^https?:\/\//i.test(cfg.url)) {
-      throw new Error('Chưa cấu hình Supabase Project URL (ví dụ: https://xxxx.supabase.co).');
+      throw new Error('Chưa cấu hình địa chỉ máy chủ đăng nhập.');
     }
     if (!cfg.anonKey) {
-      throw new Error('Chưa cấu hình Supabase Anon Public Key.');
+      throw new Error('Chưa cấu hình khóa kết nối máy chủ.');
     }
     return cfg;
   }
@@ -135,7 +135,7 @@ class SupabaseAuthClient {
       headers: { apikey: cfg.anonKey }
     });
     if (!authRes.ok) {
-      throw new Error(`Không kết nối được Supabase Auth (HTTP ${authRes.status}). Kiểm tra URL & Anon Key.`);
+      throw new Error(`Không kết nối được máy chủ đăng nhập (mã ${authRes.status}).`);
     }
 
     const restRes = await this._fetchJson(`${cfg.url}/rest/v1/profiles?select=id&limit=1`, {
@@ -149,8 +149,8 @@ class SupabaseAuthClient {
       url: cfg.url,
       hasSchema,
       message: hasSchema
-        ? 'Kết nối Supabase thành công! Đã sẵn sàng đăng ký & đăng nhập.'
-        : 'Đã kết nối Supabase, nhưng chưa thấy bảng profiles — hãy chạy file supabase-schema.sql trong SQL Editor.'
+        ? 'Kết nối máy chủ thành công! Đã sẵn sàng đăng ký & đăng nhập.'
+        : 'Đã kết nối máy chủ nhưng dữ liệu tài khoản chưa sẵn sàng.'
     };
   }
 
@@ -300,7 +300,7 @@ class SupabaseAuthClient {
       return {
         ok: false,
         needsEmailConfirm: true,
-        error: 'Đăng ký thành công! Hãy kiểm tra hộp thư Email để xác nhận tài khoản rồi đăng nhập (hoặc tắt Confirm Email trong Supabase Auth).'
+        error: 'Đăng ký thành công! Hãy kiểm tra hộp thư Email để xác nhận tài khoản rồi đăng nhập.'
       };
     }
 

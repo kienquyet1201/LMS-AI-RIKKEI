@@ -404,7 +404,7 @@
         renderSessions();
       }
 
-      const tokenTag = getAuthToken() ? ' • Có Token' : '';
+      const tokenTag = getAuthToken() ? ' • Đã sẵn sàng' : '';
       const isBridge = getBridgeTabId(wsUrl) !== null;
       const lmsCount = state.tabs.filter((t) => t.isLms).length;
       setPill(
@@ -430,15 +430,15 @@
           el.chromeStatus,
           'err',
           browserScan.hasLmsWindow
-            ? 'Thấy LMS (chưa mở cổng CDP)'
-            : `Chrome chạy (${browserScan.totalProcesses}) — chưa mở cổng`
+            ? 'Thấy LMS (chưa kết nối)'
+            : `Chrome đang mở (${browserScan.totalProcesses}) — chưa kết nối`
         );
         el.chromeTabSelect.innerHTML =
-          '<option value="">(Chrome đang chạy thường — bấm "Mở Chrome LMS" để kết nối)</option>';
+          '<option value="">(Chrome đang chạy thường — bấm "Cài cầu nối Chrome" hoặc "Chrome riêng")</option>';
       } else {
         setPill(el.chromeStatus, 'idle', 'Chưa kết nối');
         el.chromeTabSelect.innerHTML =
-          '<option value="">(Chưa thấy tab Chrome — bấm "Mở Chrome LMS")</option>';
+          '<option value="">(Chưa thấy tab Chrome — bấm "Cài cầu nối Chrome" hoặc "Chrome riêng")</option>';
       }
       syncButtons();
       return;
@@ -467,7 +467,7 @@
       return [];
     }
     renderChromeTabs(res.tabs || [], res.browserScan || null);
-    if (!silent) log('OK', `Đã đồng bộ ${(res.tabs || []).length} tab Chrome (port ${res.port || 9222}).`);
+    if (!silent) log('OK', `Đã đồng bộ ${(res.tabs || []).length} tab Chrome.`);
     return res.tabs || [];
   }
 
@@ -736,7 +736,7 @@
     if (!questions.length) {
       el.quizMeta.hidden = true;
       el.quizList.innerHTML =
-        '<div class="empty-state">Mở bài Quiz trên Chrome: dùng <b>AI quét &amp; Tick Chrome</b> (hỗ trợ câu có hình ảnh) hoặc <b>AI giải &amp; POST nộp</b> để gửi thẳng lên API.</div>';
+        '<div class="empty-state">Mở bài Quiz trên Chrome: dùng <b>AI quét &amp; Tick Chrome</b> (hỗ trợ câu có hình ảnh) hoặc <b>AI giải &amp; Nộp nhanh</b> để gửi trực tiếp.</div>';
       syncButtons();
       return;
     }
@@ -787,7 +787,7 @@
   };
 
   async function scanQuizDom() {
-    setPill(el.quizStatus, 'info', 'Đang quét DOM...');
+    setPill(el.quizStatus, 'info', 'Đang quét đề...');
     const bridgeTabId = getBridgeTabId();
     let res = null;
     if (bridgeTabId !== null) {
@@ -802,13 +802,13 @@
     state.quizData = res.data;
     state.selectedAnswers = res.selectedAnswers || {};
     renderQuiz();
-    log('OK', `Quét DOM: "${res.data.title}" (${res.data.questions.length} câu, ${res.data.imageCount || 0} ảnh).`);
+    log('OK', `Đã quét đề: "${res.data.title}" (${res.data.questions.length} câu, ${res.data.imageCount || 0} ảnh).`);
     return res.data;
   }
 
   async function loadQuizApi() {
     await syncMetaFromChrome(true);
-    setPill(el.quizStatus, 'info', 'Đang tải API...');
+    setPill(el.quizStatus, 'info', 'Đang tải đề...');
     const qsid = el.quizSessionId.value.trim() || state.quizSessionId;
     const data = await runner.fetchClassQuizApi(qsid);
     if (data.quizSessionId) {
@@ -818,7 +818,7 @@
     state.quizData = data;
     state.selectedAnswers = data.selectedAnswers || {};
     renderQuiz();
-    log('OK', `Tải API: "${data.title}" (${data.questions.length} câu).`);
+    log('OK', `Đã tải đề: "${data.title}" (${data.questions.length} câu).`);
     return data;
   }
 
@@ -826,10 +826,10 @@
     const apiKey = el.aiKey.value.trim();
     if (!apiKey) {
       el.configDetails.open = true;
-      throw new Error('Hãy dán Gemini API Key trước.');
+      throw new Error('Hãy dán khóa AI (Gemini API Key) trước.');
     }
     const questions = state.quizData?.questions || [];
-    if (!questions.length) throw new Error('Chưa có câu hỏi Quiz. Hãy bấm Quét DOM hoặc Tải API.');
+    if (!questions.length) throw new Error('Chưa có câu hỏi Quiz. Hãy bấm Quét trang hoặc Tải đề.');
 
     setPill(el.quizStatus, 'info', 'AI đang giải...');
     log('INFO', `Đang gửi ${questions.length} câu lên Gemini...`);
@@ -926,15 +926,15 @@
 
   async function submitQuizApi() {
     const qsid = el.quizSessionId.value.trim() || state.quizData?.quizSessionId || state.quizSessionId;
-    setPill(el.quizStatus, 'info', 'Đang POST...');
+    setPill(el.quizStatus, 'info', 'Đang nộp bài...');
     const res = await runner.submitClassQuizApi(qsid, state.selectedAnswers);
     const scoreText = res.score !== null && res.score !== undefined ? `${res.score}%` : '';
     if (res.passed === false) {
       setPill(el.quizStatus, 'err', `Chưa đạt (${scoreText})`);
-      log('ERR', `Class Quiz CHƯA ĐẠT (${scoreText} < 90%) — HTTP ${res.status}`);
+      log('ERR', `Class Quiz CHƯA ĐẠT (${scoreText} < 90%).`);
     } else {
-      setPill(el.quizStatus, 'ok', scoreText ? `ĐẠT (${scoreText})` : 'Đã POST nộp');
-      log('OK', `Class Quiz ĐẠT! HTTP ${res.status}${scoreText ? ` | Điểm: ${scoreText}` : ''}`);
+      setPill(el.quizStatus, 'ok', scoreText ? `ĐẠT (${scoreText})` : 'Đã nộp bài');
+      log('OK', `Class Quiz ĐẠT!${scoreText ? ` Điểm: ${scoreText}` : ''}`);
     }
   }
 
@@ -983,6 +983,19 @@
     el.authError.hidden = true;
   };
 
+  const setPinState = async (pinned) => {
+    state.pinned = Boolean(pinned);
+    document.body.classList.toggle('is-mini-pinned', state.pinned);
+    el.btnPin.classList.toggle('is-pinned', state.pinned);
+    el.btnPin.textContent = state.pinned ? 'Đã ghim' : 'Ghim';
+    el.btnPin.title = state.pinned
+      ? 'Bỏ ghim và mở rộng lại cửa sổ'
+      : 'Ghim nổi và thu gọn cửa sổ trên Chrome';
+    try {
+      await api.setAlwaysOnTop(state.pinned);
+    } catch (_) {}
+  };
+
   const applyLoggedInUser = (user) => {
     if (user) {
       el.authOverlay.hidden = true;
@@ -991,8 +1004,9 @@
       if (typeof user.notes === 'string' && user.notes.trim() && !el.notesEditor.value.trim()) {
         el.notesEditor.value = user.notes;
       }
-      log('OK', `Đã đăng nhập ${user.email || user.fullName} (Supabase).`);
+      log('OK', `Đã đăng nhập ${user.email || user.fullName}.`);
     } else {
+      if (state.pinned) setPinState(false);
       el.userStrip.hidden = true;
       el.authOverlay.hidden = false;
     }
@@ -1010,15 +1024,15 @@
     el.btnDbTest.disabled = true;
     el.dbTestMsg.hidden = false;
     el.dbTestMsg.className = 'auth-db-msg';
-    el.dbTestMsg.textContent = 'Đang kiểm tra kết nối Supabase...';
+    el.dbTestMsg.textContent = 'Đang kiểm tra kết nối máy chủ...';
     try {
       const res = await api.authTestDb(readSupabaseFormConfig());
       if (res?.ok) {
         el.dbTestMsg.className = res.hasSchema ? 'auth-db-msg is-ok' : 'auth-db-msg';
-        el.dbTestMsg.textContent = res.message || 'Kết nối Supabase thành công!';
+        el.dbTestMsg.textContent = res.message || 'Kết nối máy chủ thành công!';
       } else {
         el.dbTestMsg.className = 'auth-db-msg is-err';
-        el.dbTestMsg.textContent = res?.error || 'Không kết nối được Supabase.';
+        el.dbTestMsg.textContent = res?.error || 'Không kết nối được máy chủ.';
       }
     } finally {
       el.btnDbTest.disabled = false;
@@ -1030,7 +1044,7 @@
     el.authError.hidden = true;
     el.btnAuthSubmit.disabled = true;
     const prevText = el.btnAuthSubmit.textContent;
-    el.btnAuthSubmit.textContent = 'Đang xác thực Supabase...';
+    el.btnAuthSubmit.textContent = authMode === 'register' ? 'Đang đăng ký...' : 'Đang đăng nhập...';
     try {
       await api.authSaveConfig(readSupabaseFormConfig());
       const res =
@@ -1082,6 +1096,7 @@
   // =========================================================================
   const showUpdateModal = (info) => {
     if (!info) return;
+    if (state.pinned) setPinState(false);
     el.updateOverlay.hidden = false;
     el.updateBadge.textContent = info.mandatory ? 'BẮT BUỘC CẬP NHẬT' : 'BẢN CẬP NHẬT MỚI';
     el.updateDate.textContent = info.releaseDate || '';
@@ -1166,10 +1181,7 @@
   });
 
   el.btnPin.addEventListener('click', async () => {
-    state.pinned = !state.pinned;
-    await api.setAlwaysOnTop(state.pinned);
-    el.btnPin.classList.toggle('is-pinned', state.pinned);
-    el.btnPin.textContent = state.pinned ? 'Đã ghim' : 'Ghim';
+    await setPinState(!state.pinned);
   });
 
   el.btnTheme.addEventListener('click', () => {
@@ -1192,7 +1204,7 @@
 
   el.btnLaunchChrome.addEventListener('click', async () => {
     el.btnLaunchChrome.disabled = true;
-    log('INFO', 'Đang khởi chạy Google Chrome (port 9222)...');
+    log('INFO', 'Đang mở cửa sổ Chrome riêng...');
     try {
       const res = await api.launchChrome(LMS_HOME_URL);
       if (!res.ok) log('ERR', res.error || 'Không mở được Chrome.');
@@ -1364,7 +1376,7 @@
   el.btnCopySummary.addEventListener('click', async () => {
     if (!state.currentSummary) return;
     await navigator.clipboard.writeText(summaryToMarkdown(state.currentSummary));
-    log('OK', 'Đã copy Markdown.');
+    log('OK', 'Đã sao chép nội dung tóm tắt.');
   });
 
   el.btnSaveToNotes.addEventListener('click', () => {
