@@ -152,8 +152,28 @@
       const s = cleaned.indexOf('{');
       const e = cleaned.lastIndexOf('}');
       if (s !== -1 && e > s) return JSON.parse(cleaned.slice(s, e + 1));
-      throw new Error('Không thể parse JSON từ Gemini.');
+      throw new Error('Không thể đọc dữ liệu trả về từ Trợ lý AI.');
     }
+  };
+
+  const hashCacheKey = async (prefix, raw) => {
+    const input = String(raw || '');
+    try {
+      if (window.crypto?.subtle) {
+        const buf = new TextEncoder().encode(input);
+        const digest = await window.crypto.subtle.digest('SHA-256', buf);
+        const hex = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        return `${prefix}:${hex.slice(0, 40)}`;
+      }
+    } catch (_) {}
+    let h = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${prefix}:${(h >>> 0).toString(16)}`;
   };
 
   const getActiveWsUrl = () => el.chromeTabSelect.value || state.selectedWsUrl || '';
@@ -223,15 +243,7 @@
   };
 
   const updateAiPill = () => {
-    const hasKey = Boolean(el.aiKey.value.trim());
-    if (!hasKey) {
-      setPill(el.aiStatus, 'idle', 'Chưa có Key');
-      el.configDetails.open = true;
-    } else if (state.usedModel) {
-      setPill(el.aiStatus, 'ok', state.usedModel);
-    } else {
-      setPill(el.aiStatus, 'ok', 'Sẵn sàng');
-    }
+    setPill(el.aiStatus, 'ok', 'Sẵn sàng');
   };
 
   // =========================================================================
@@ -823,21 +835,28 @@
   }
 
   async function solveCurrentQuizAI() {
-    const apiKey = el.aiKey.value.trim();
-    if (!apiKey) {
-      el.configDetails.open = true;
-      throw new Error('Hãy dán khóa AI (Gemini API Key) trước.');
-    }
     const questions = state.quizData?.questions || [];
     if (!questions.length) throw new Error('Chưa có câu hỏi Quiz. Hãy bấm Quét trang hoặc Tải đề.');
 
     setPill(el.quizStatus, 'info', 'AI đang giải...');
-    log('INFO', `Đang gửi ${questions.length} câu lên Gemini...`);
+    log('INFO', `Trợ lý AI đang phân tích ${questions.length} câu hỏi...`);
 
     const jsonQs = questions.map((q) => ({
       index: q.index, questionId: q.id, type: q.type, question: q.content,
       options: q.options.map((o) => ({ optionId: o.id, label: o.label, content: o.content }))
     }));
+
+    const cacheSig = [
+      state.quizData?.title || '',
+      ...questions.map((q) => {
+        const qImgs = (q.images || []).map((im) => `${im.length}:${im.slice(-24)}`).join(',');
+        const opts = q.options
+          .map((o) => `${o.content}#${(o.images || []).map((im) => `${im.length}:${im.slice(-24)}`).join(',')}`)
+          .join('|');
+        return `${q.type}|${q.content}|${qImgs}|${opts}`;
+      })
+    ].join('\n');
+    const cacheKey = await hashCacheKey('class-quiz', cacheSig);
 
     const prompt = [
       'Bạn là chuyên gia giải trắc nghiệm lập trình & khoa học máy tính trên Rikkei LMS.',
@@ -862,11 +881,14 @@
     }
 
     const res = await api.generateGemini({
-      apiKey, model: el.aiModel.value || 'auto', prompt,
+      model: 'auto',
+      prompt,
       parts: imageParts.length ? [{ text: prompt }, ...imageParts] : undefined,
-      temperature: 0.0
+      temperature: 0.0,
+      cacheKey,
+      kind: 'class-quiz'
     });
-    if (!res.ok) throw new Error(res.error || 'Gemini API lỗi.');
+    if (!res.ok) throw new Error(res.error || 'Trợ lý AI tạm thời gặp lỗi.');
     if (res.usedModel) { state.usedModel = res.usedModel; updateAiPill(); }
 
     const parsed = parseJsonLoose(res.text);
@@ -883,8 +905,19 @@
     }
 
     state.selectedAnswers = nextMap;
+    state.lastClassQuizSolve = {
+      cacheKey,
+      responseText: res.text,
+      usedModel: res.usedModel || 'auto',
+      cached: Boolean(res.cached)
+    };
     renderQuiz();
-    log('OK', `Gemini (${res.usedModel || 'AI'}) đã chọn ${Object.keys(nextMap).length}/${questions.length} câu.`);
+    log(
+      'OK',
+      res.cached
+        ? `Đã lấy đáp án chuẩn (${Object.keys(nextMap).length}/${questions.length} câu) từ dữ liệu dùng chung.`
+        : `Trợ lý AI đã chọn ${Object.keys(nextMap).length}/${questions.length} câu.`
+    );
     return nextMap;
   }
 
@@ -935,6 +968,14 @@
     } else {
       setPill(el.quizStatus, 'ok', scoreText ? `ĐẠT (${scoreText})` : 'Đã nộp bài');
       log('OK', `Class Quiz ĐẠT!${scoreText ? ` Điểm: ${scoreText}` : ''}`);
+      if (state.lastClassQuizSolve && !state.lastClassQuizSolve.cached && state.lastClassQuizSolve.responseText) {
+        api.saveAiCache?.({
+          cacheKey: state.lastClassQuizSolve.cacheKey,
+          kind: 'class-quiz',
+          responseText: state.lastClassQuizSolve.responseText,
+          usedModel: state.lastClassQuizSolve.usedModel
+        }).catch?.(() => {});
+      }
     }
   }
 
@@ -1338,8 +1379,6 @@
 
   // Tab 3 & 4: Summary & Notes
   el.btnSummarize.addEventListener('click', async () => {
-    const apiKey = el.aiKey.value.trim();
-    if (!apiKey) { el.configDetails.open = true; log('ERR', 'Hãy dán Gemini API Key trước.'); return; }
     setBusy(true);
     setPill(el.summaryStatus, 'info', 'Đang đọc Chrome...');
     try {
@@ -1353,18 +1392,25 @@
       }
       if (!page?.text || page.text.length < 40) throw new Error('Tab Chrome chưa có đủ nội dung bài học.');
       setPill(el.summaryStatus, 'info', 'AI đang tóm tắt...');
+      const cacheKey = await hashCacheKey('summary', `${page.url || ''}|${page.text.slice(0, 1200)}`);
       const prompt = [
         'Bạn là trợ giảng Rikkei LMS. Hãy tóm tắt nội dung trang học dưới đây bằng tiếng Việt súc tích, dễ nhớ.',
         'Chỉ trả về JSON hợp lệ: {"title":"...","overview":"...","keyPoints":["..."],"commonMistakes":["..."],"reviewQuestions":[{"question":"...","answer":"..."}]}',
         `TIÊU ĐỀ: ${page.title}`,
         `NỘI DUNG:\n${page.text}`
       ].join('\n');
-      const res = await api.generateGemini({ apiKey, model: el.aiModel.value || 'auto', prompt, temperature: 0.25 });
-      if (!res.ok) throw new Error(res.error || 'Gemini lỗi khi tóm tắt.');
+      const res = await api.generateGemini({
+        model: 'auto',
+        prompt,
+        temperature: 0.25,
+        cacheKey,
+        kind: 'summary'
+      });
+      if (!res.ok) throw new Error(res.error || 'Trợ lý AI gặp lỗi khi tóm tắt.');
       if (res.usedModel) { state.usedModel = res.usedModel; updateAiPill(); }
       renderSummary(parseJsonLoose(res.text));
-      setPill(el.summaryStatus, 'ok', res.usedModel || 'Đã xong');
-      log('OK', 'Đã tóm tắt trang hiện tại.');
+      setPill(el.summaryStatus, 'ok', 'Đã xong');
+      log('OK', res.cached ? 'Đã tóm tắt trang hiện tại (từ dữ liệu dùng chung).' : 'Đã tóm tắt trang hiện tại.');
     } catch (err) {
       setPill(el.summaryStatus, 'err', 'Lỗi');
       log('ERR', err.message);

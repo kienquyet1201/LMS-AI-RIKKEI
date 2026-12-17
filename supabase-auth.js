@@ -362,6 +362,56 @@ class SupabaseAuthClient {
     return { ok: true, user };
   }
 
+  _isJwtExpiringSoon(token, bufferSec = 120) {
+    try {
+      const parts = String(token || '').split('.');
+      if (parts.length !== 3) return true;
+      const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+      const payload = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      const exp = Number(payload?.exp || 0);
+      if (!exp) return false;
+      return Date.now() / 1000 >= exp - bufferSec;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async getAccessToken(forceRefresh = false) {
+    if (!this.currentSession?.accessToken) {
+      await this.restoreSession();
+    }
+    if (!this.currentSession?.accessToken) return '';
+
+    const needsRefresh =
+      Boolean(forceRefresh) || this._isJwtExpiringSoon(this.currentSession.accessToken, 120);
+    if (needsRefresh && this.currentSession.refreshToken) {
+      try {
+        const cfg = this.getConfig();
+        if (cfg.url && cfg.anonKey) {
+          const refRes = await this._fetchJson(`${cfg.url}/auth/v1/token?grant_type=refresh_token`, {
+            method: 'POST',
+            headers: this._buildHeaders(cfg),
+            body: JSON.stringify({ refresh_token: this.currentSession.refreshToken })
+          });
+          if (refRes.ok && refRes.data?.access_token) {
+            this.currentSession.accessToken = refRes.data.access_token;
+            this.currentSession.refreshToken =
+              refRes.data.refresh_token || this.currentSession.refreshToken;
+            if (fs.existsSync(this.sessionPath)) {
+              this._saveSession({
+                accessToken: this.currentSession.accessToken,
+                refreshToken: this.currentSession.refreshToken,
+                savedAt: Date.now()
+              });
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    return this.currentSession?.accessToken || '';
+  }
+
   async syncNotes(notesText) {
     if (!this.currentSession?.accessToken || !this.currentSession?.user?.id) {
       return { ok: false, error: 'Chưa đăng nhập.' };

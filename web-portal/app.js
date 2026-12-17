@@ -395,7 +395,7 @@
       await upsertProfile(sbCfg, session.accessToken, session.user, { notes: el.memberNotes.value });
       session.user.notes = el.memberNotes.value;
       saveSession(session);
-      el.notesSaveStatus.textContent = 'Đã đồng bộ Supabase ✓';
+      el.notesSaveStatus.textContent = 'Đã đồng bộ ✓';
     }, 650);
   });
 

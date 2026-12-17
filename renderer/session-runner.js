@@ -32,8 +32,28 @@
       const s = cleaned.indexOf('{');
       const e = cleaned.lastIndexOf('}');
       if (s !== -1 && e > s) return JSON.parse(cleaned.slice(s, e + 1));
-      throw new Error('Không thể parse JSON từ Gemini.');
+      throw new Error('Không thể đọc dữ liệu trả về từ Trợ lý AI.');
     }
+  };
+
+  const hashCacheKey = async (prefix, raw) => {
+    const input = String(raw || '');
+    try {
+      if (window.crypto?.subtle) {
+        const buf = new TextEncoder().encode(input);
+        const digest = await window.crypto.subtle.digest('SHA-256', buf);
+        const hex = Array.from(new Uint8Array(digest))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        return `${prefix}:${hex.slice(0, 40)}`;
+      }
+    } catch (_) {}
+    let h = 2166136261;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${prefix}:${(h >>> 0).toString(16)}`;
   };
 
   class DesktopLmsRunner {
@@ -306,14 +326,18 @@
       }
     }
 
-    async _solveReadingAI(lessonTitle, readingText, questions) {
+    async _solveReadingAI(lessonId, lessonTitle, readingText, questions) {
       const ai = this.getAiConfig();
-      if (!ai.apiKey) throw new Error('Chưa nhập Gemini API Key.');
       const qList = questions.map((q, idx) => ({
         index: idx + 1,
         questionId: String(q._id || q.id || ''),
         question: stripHtml(q.content || '', 2000)
       })).filter((q) => q.questionId);
+
+      const cacheKey = await hashCacheKey(
+        'reading',
+        `${lessonId}|${qList.map((q) => `${q.questionId}:${q.question}`).join('|')}`
+      );
 
       const prompt = [
         'Bạn là trợ giảng Rikkei LMS. Trả lời chính xác, ngắn gọn bằng tiếng Việt cho các câu hỏi bài đọc dưới đây.',
@@ -323,19 +347,31 @@
         `CÂU HỎI:\n${JSON.stringify(qList, null, 2)}`
       ].join('\n');
 
-      const res = await this.api.generateGemini({ apiKey: ai.apiKey, model: ai.model || 'auto', prompt, temperature: 0.2 });
-      if (!res.ok) throw new Error(res.error || 'Gemini lỗi khi giải Bài đọc.');
+      const res = await this.api.generateGemini({
+        model: ai.model || 'auto',
+        prompt,
+        temperature: 0.2,
+        cacheKey,
+        kind: 'reading'
+      });
+      if (!res.ok) throw new Error(res.error || 'Trợ lý AI gặp lỗi khi giải Bài đọc.');
       if (res.usedModel) this.onModelUsed(res.usedModel);
       const parsed = parseJsonLoose(res.text);
       const arr = Array.isArray(parsed) ? parsed : parsed?.answers || [];
-      return arr
+      const answers = arr
         .map((a) => ({ questionId: String(a.questionId || a.id || ''), textAnswer: String(a.textAnswer || a.answer || '').trim() }))
         .filter((a) => a.questionId && a.textAnswer);
+      return {
+        answers,
+        rawText: res.text,
+        usedModel: res.usedModel || 'auto',
+        cacheKey,
+        cached: Boolean(res.cached)
+      };
     }
 
-    async _solveQuizAI(title, readingText, questions) {
+    async _solveQuizAI(quizId, title, readingText, questions) {
       const ai = this.getAiConfig();
-      if (!ai.apiKey) throw new Error('Chưa nhập Gemini API Key.');
       const ORDERING_RE = /ORDER|SORT|ARRANGE|DRAG|SENTENCE|SEQUENCE|REORDER|PUT_IN_ORDER/i;
       const TEXT_RE = /FILL|BLANK|TEXT|SHORT_ANSWER|INPUT|ESSAY/i;
 
@@ -383,8 +419,21 @@
         `CÂU HỎI:\n${JSON.stringify(normQs.map(({ isOrdering, isText, ...rest }) => rest), null, 2)}`
       ].join('\n');
 
-      const res = await this.api.generateGemini({ apiKey: ai.apiKey, model: ai.model || 'auto', prompt, temperature: 0.0 });
-      if (!res.ok) throw new Error(res.error || 'Gemini lỗi khi giải Quiz.');
+      const cacheKey = await hashCacheKey(
+        'quiz',
+        `${quizId}|${normQs
+          .map((q) => `${q.questionId}:${q.options.map((o) => o.optionId).join(',')}`)
+          .join('|')}`
+      );
+
+      const res = await this.api.generateGemini({
+        model: ai.model || 'auto',
+        prompt,
+        temperature: 0.0,
+        cacheKey,
+        kind: 'quiz'
+      });
+      if (!res.ok) throw new Error(res.error || 'Trợ lý AI gặp lỗi khi giải Quiz.');
       if (res.usedModel) this.onModelUsed(res.usedModel);
       const parsed = parseJsonLoose(res.text);
       const arr = Array.isArray(parsed) ? parsed : parsed?.answers || [];
@@ -422,9 +471,15 @@
         if (picked.length) out.push({ questionId: q.questionId, selectedOptionIds: picked });
       }
       if (out.length < normQs.length) {
-        throw new Error(`Gemini chỉ giải hợp lệ ${out.length}/${normQs.length} câu.`);
+        throw new Error(`Trợ lý AI chỉ giải hợp lệ ${out.length}/${normQs.length} câu.`);
       }
-      return { answers: out, usedModel: res.usedModel || ai.model };
+      return {
+        answers: out,
+        rawText: res.text,
+        usedModel: res.usedModel || ai.model,
+        cacheKey,
+        cached: Boolean(res.cached)
+      };
     }
 
     async runLessons(lessons, opts = {}) {
@@ -632,13 +687,18 @@
           } else {
             try {
               let readingAnswers = [];
+              let solvedReading = null;
               if (rQs.length > 0) {
                 if (lessonObj.reading?.htmlUrl) {
                   const htmlRes = await this.api.lmsFetch({ method: 'GET', url: lessonObj.reading.htmlUrl });
                   if (htmlRes.ok && htmlRes.rawText) readingText = stripHtml(htmlRes.rawText, 20000);
                 }
-                this.onLog('INFO', `Bước 3 (Bài đọc): Gemini đang giải ${rQs.length} câu tự luận...`);
-                readingAnswers = await this._solveReadingAI(lesson.title, readingText, rQs);
+                this.onLog('INFO', `Bước 3 (Bài đọc): Trợ lý AI đang xử lý ${rQs.length} câu tự luận...`);
+                solvedReading = await this._solveReadingAI(lesson.id, lesson.title, readingText, rQs);
+                readingAnswers = solvedReading.answers;
+                if (solvedReading.cached) {
+                  this.onLog('OK', 'Bước 3 (Bài đọc): Đã dùng đáp án chuẩn từ dữ liệu dùng chung.');
+                }
               }
               const rRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/reading`, {
                 answers: readingAnswers
@@ -646,7 +706,15 @@
               if (rRes.ok) {
                 const rr = rRes.data?.data?.progress?.components?.reading || rRes.data?.data?.components?.reading || {};
                 readingPassed = Boolean(rr.done);
-                this.onLog('OK', `Bước 3 (Bài đọc): HTTP ${rRes.status} (done=${readingPassed})`);
+                this.onLog('OK', `Bước 3 (Bài đọc): Hoàn thành (${readingPassed ? 'Đạt' : 'Chưa đạt'})`);
+                if (readingPassed && solvedReading && !solvedReading.cached && solvedReading.rawText) {
+                  this.api.saveAiCache?.({
+                    cacheKey: solvedReading.cacheKey,
+                    kind: 'reading',
+                    responseText: solvedReading.rawText,
+                    usedModel: solvedReading.usedModel
+                  }).catch?.(() => {});
+                }
               } else {
                 const rm = Array.isArray(rRes.data?.message) ? rRes.data.message.join('; ') : String(rRes.data?.message || '');
                 if (rRes.status === 400 && /không có bài đọc|no reading/i.test(rm)) {
@@ -688,8 +756,11 @@
                 const qs = qData.questions || [];
                 const requiredPct = Math.max(90, Number(qData.passThreshold) || 90);
                 if (qs.length) {
-                  this.onLog('INFO', `Bước 4 (Quiz): Gemini đang giải ${qs.length} câu...`);
-                  const solved = await this._solveQuizAI(lesson.title, readingText, qs);
+                  this.onLog('INFO', `Bước 4 (Quiz): Trợ lý AI đang giải ${qs.length} câu...`);
+                  const solved = await this._solveQuizAI(quizId, lesson.title, readingText, qs);
+                  if (solved.cached) {
+                    this.onLog('OK', 'Bước 4 (Quiz): Đã lấy đáp án chuẩn từ dữ liệu dùng chung.');
+                  }
                   await this.delay(600);
                   const subRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/quiz`, {
                     answers: solved.answers
@@ -703,14 +774,22 @@
                     }
                     const passed = Number.isFinite(scorePct) ? scorePct >= requiredPct : Boolean(rq.done || rq.passed);
                     if (passed) {
-                      this.onLog('OK', `Bước 4 (Submit Quiz): ĐẠT ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} (>= ${requiredPct}%, HTTP ${subRes.status})`);
+                      this.onLog('OK', `Bước 4 (Quiz): ĐẠT ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} (>= ${requiredPct}%)`);
+                      if (!solved.cached && solved.rawText) {
+                        this.api.saveAiCache?.({
+                          cacheKey: solved.cacheKey,
+                          kind: 'quiz',
+                          responseText: solved.rawText,
+                          usedModel: solved.usedModel
+                        }).catch?.(() => {});
+                      }
                     } else {
                       hadError = true;
-                      this.onLog('ERR', `Bước 4 (Submit Quiz): CHƯA ĐẠT — điểm ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} < ${requiredPct}% (cần >= ${requiredPct}% mới qua bài).`);
+                      this.onLog('ERR', `Bước 4 (Quiz): CHƯA ĐẠT — điểm ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} < ${requiredPct}% (cần >= ${requiredPct}% mới qua bài).`);
                     }
                   } else {
                     hadError = true;
-                    this.onLog('ERR', `Bước 4 (Submit Quiz): HTTP ${subRes.status}`);
+                    this.onLog('ERR', `Bước 4 (Quiz): Gửi bài thất bại (mã ${subRes.status})`);
                   }
                 }
               }

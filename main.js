@@ -691,41 +691,68 @@ async function callSingleGeminiModel({ apiKey, modelId, prompt, parts, temperatu
   }
 }
 
-async function handleGeminiGenerate({ apiKey, model, prompt, parts, temperature = 0.2, excludeModels = [] }) {
-  if (!apiKey) return { ok: false, error: 'Chưa cấu hình Gemini API Key.' };
+const CENTRAL_AI_PROXY_URL = 'https://rikkei-lms-ai-portal.vercel.app/api/ai';
 
-  const requested = String(model || 'auto').replace(/^models\//, '').trim();
-  let fetchedIds = [];
-  try {
-    const ranked = await fetchAndRankModels(apiKey, false);
-    fetchedIds = ranked.map((m) => m.id);
-  } catch (_) {
-    fetchedIds = [...DEFAULT_FALLBACK_MODELS];
+async function callCentralAiProxy(bodyPayload, timeoutMs = 65000) {
+  let token = await getSupabaseAuth().getAccessToken(false);
+  if (!token) {
+    return { ok: false, error: 'Vui lòng đăng nhập tài khoản để sử dụng Trợ lý AI.' };
   }
 
-  const queue = buildModelQueue({ requested, fetchedIds, excludeModels });
-  const failedAttempts = [];
-  let lastRes = { ok: false, error: 'Không có model Gemini khả dụng.' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetchWithTimeout(
+        CENTRAL_AI_PROXY_URL,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify(bodyPayload || {})
+        },
+        timeoutMs
+      );
+      const rawText = await res.text();
+      let json = null;
+      try {
+        json = rawText ? JSON.parse(rawText) : null;
+      } catch (_) {}
 
-  for (const modelId of queue) {
-    const res = await callSingleGeminiModel({ apiKey, modelId, prompt, parts, temperature });
-    if (res.ok) {
-      modelCooldown.delete(modelId);
-      const switchedFrom =
-        failedAttempts.length > 0
-          ? failedAttempts[0].model
-          : requested && requested !== 'auto' && requested !== modelId
-            ? requested
-            : '';
-      return { ...res, switchedFrom, failedAttempts };
+      if (res.status === 401 && attempt === 0) {
+        const refreshed = await getSupabaseAuth().getAccessToken(true);
+        if (refreshed && refreshed !== token) {
+          token = refreshed;
+          continue;
+        }
+      }
+
+      if (res.ok && json?.ok) {
+        return json;
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: json?.error || `Hệ thống AI tạm thời chưa phản hồi (mã ${res.status}).`
+      };
+    } catch (err) {
+      return { ok: false, status: 0, error: 'Không kết nối được máy chủ AI. Kiểm tra mạng rồi thử lại.' };
     }
-    lastRes = res;
-    failedAttempts.push({ model: modelId, status: res.status || 0, error: res.error });
-    if (!res.shouldFallback) break;
-    markModelCooldown(modelId, res.status, res.error);
   }
+  return { ok: false, error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' };
+}
 
-  return { ok: false, error: lastRes.error, failedAttempts };
+async function handleGeminiGenerate({ model, prompt, parts, temperature = 0.2, cacheKey = '', kind = 'general', skipCache = false }) {
+  return await callCentralAiProxy({
+    model: model || 'auto',
+    prompt,
+    parts,
+    temperature,
+    cacheKey,
+    kind,
+    skipCache: Boolean(skipCache)
+  });
 }
 
 // =========================================================================
@@ -1415,18 +1442,28 @@ ipcMain.handle('lms:fetch', async (_event, { method = 'GET', url, headers = {}, 
   }
 });
 
-ipcMain.handle('gemini:list-models', async (_event, { apiKey, forceRefresh }) => {
-  try {
-    if (!apiKey) return { ok: false, error: 'Hãy dán Gemini API Key trước.' };
-    if (forceRefresh) modelCooldown.clear();
-    const models = await fetchAndRankModels(apiKey, Boolean(forceRefresh));
-    return { ok: true, models, recommended: models[0]?.id || DEFAULT_FALLBACK_MODELS[0] };
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-});
+ipcMain.handle('gemini:list-models', async () => ({
+  ok: true,
+  centralMode: true,
+  models: [],
+  recommended: 'auto'
+}));
 
 ipcMain.handle('gemini:generate', async (_event, payload) => handleGeminiGenerate(payload || {}));
+
+ipcMain.handle('ai:save-cache', async (_event, payload) => {
+  if (!payload?.cacheKey || !payload?.responseText) return { ok: false };
+  return await callCentralAiProxy(
+    {
+      action: 'save-cache',
+      cacheKey: String(payload.cacheKey),
+      kind: String(payload.kind || 'quiz'),
+      responseText: String(payload.responseText),
+      usedModel: String(payload.usedModel || '')
+    },
+    15000
+  );
+});
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {

@@ -48,3 +48,40 @@ drop policy if exists "Users read own login logs" on public.login_logs;
 create policy "Users read own login logs"
   on public.login_logs for select
   using (auth.uid() = user_id);
+
+-- Bộ nhớ đệm kết quả AI dùng chung giữa các thành viên (tiết kiệm 70-90% token)
+create table if not exists public.ai_answer_cache (
+  cache_key text primary key,
+  kind text not null default 'quiz',
+  response_text text not null,
+  used_model text not null default '',
+  hit_count integer not null default 1,
+  verified boolean not null default false,
+  created_by uuid references auth.users(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists idx_ai_answer_cache_kind_updated
+  on public.ai_answer_cache (kind, updated_at desc);
+
+alter table public.ai_answer_cache enable row level security;
+
+drop policy if exists "Authenticated read ai cache" on public.ai_answer_cache;
+create policy "Authenticated read ai cache"
+  on public.ai_answer_cache for select
+  to authenticated
+  using (true);
+
+drop policy if exists "Authenticated insert ai cache" on public.ai_answer_cache;
+create policy "Authenticated insert ai cache"
+  on public.ai_answer_cache for insert
+  to authenticated
+  with check (auth.uid() is not null);
+
+drop policy if exists "Authenticated update ai cache" on public.ai_answer_cache;
+create policy "Authenticated update ai cache"
+  on public.ai_answer_cache for update
+  to authenticated
+  using (true)
+  with check (auth.uid() is not null);
