@@ -17,13 +17,27 @@ const SUPABASE_SERVICE_ROLE_KEY = String(process.env.SUPABASE_SERVICE_ROLE_KEY |
 
 const BURST_LIMIT_PER_MIN = Math.max(5, Number(process.env.AI_BURST_PER_MINUTE) || 25);
 
-const DEFAULT_MODELS = [
+const FAST_MODELS = [
   'gemini-flash-lite-latest',
-  'gemini-flash-latest',
   'gemini-2.5-flash-lite',
+  'gemini-flash-latest',
   'gemini-2.5-flash',
-  'gemini-2.0-flash',
-  'gemini-2.0-flash-lite'
+  'gemini-2.0-flash'
+];
+
+const QUIZ_MODELS = [
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-2.5-pro',
+  'gemini-flash-lite-latest',
+  'gemini-2.0-flash'
+];
+
+const STRONG_RETRY_MODELS = [
+  'gemini-2.5-pro',
+  'gemini-flash-latest',
+  'gemini-2.5-flash',
+  'gemini-flash-lite-latest'
 ];
 
 // Trạng thái trong tiến trình (warm instance) dùng cho xoay vòng khóa & chống spam tức thời
@@ -112,7 +126,7 @@ async function readSharedCache(cacheKey, userToken) {
   try {
     const url = `${SUPABASE_URL}/rest/v1/ai_answer_cache?cache_key=eq.${encodeURIComponent(
       cacheKey
-    )}&select=cache_key,response_text,used_model,hit_count,verified&limit=1`;
+    )}&verified=eq.true&select=cache_key,response_text,used_model,hit_count,verified&limit=1`;
     const res = await fetch(url, {
       method: 'GET',
       headers: buildRestHeaders(userToken)
@@ -121,11 +135,36 @@ async function readSharedCache(cacheKey, userToken) {
     const rows = await res.json().catch(() => []);
     if (!Array.isArray(rows) || !rows.length) return null;
     const row = rows[0];
-    if (!row?.response_text) return null;
+    if (!row?.verified || !row?.response_text || !String(row.response_text).trim()) return null;
     return row;
   } catch (err) {
     console.error('[ai-proxy] readSharedCache error:', err?.message || err);
     return null;
+  }
+}
+
+async function invalidateSharedCache(cacheKey, userToken) {
+  if (!cacheKey) return false;
+  try {
+    const url = `${SUPABASE_URL}/rest/v1/ai_answer_cache?cache_key=eq.${encodeURIComponent(
+      cacheKey
+    )}`;
+    const res = await fetch(url, {
+      method: 'PATCH',
+      headers: {
+        ...buildRestHeaders(userToken),
+        Prefer: 'return=minimal'
+      },
+      body: JSON.stringify({
+        verified: false,
+        response_text: '',
+        updated_at: new Date().toISOString()
+      })
+    });
+    return res.ok;
+  } catch (err) {
+    console.error('[ai-proxy] invalidateSharedCache error:', err?.message || err);
+    return false;
   }
 }
 
@@ -202,16 +241,18 @@ function coolDownKey(idx, ms) {
   keyCooldown.set(idx, Date.now() + ms);
 }
 
-function buildModelOrder(requested) {
+function buildModelOrder(requested, kind = 'general', strongModel = false) {
   const clean = String(requested || 'auto').replace(/^models\//, '').trim();
   const envDefault = String(process.env.GEMINI_DEFAULT_MODEL || '').trim();
+  const isQuiz = kind === 'quiz' || kind === 'class-quiz';
+  const baseList = strongModel ? STRONG_RETRY_MODELS : isQuiz ? QUIZ_MODELS : FAST_MODELS;
   const ordered = [];
   const add = (m) => {
     if (m && m !== 'auto' && !ordered.includes(m)) ordered.push(m);
   };
   add(clean);
-  add(envDefault);
-  for (const m of DEFAULT_MODELS) add(m);
+  if (!isQuiz && !strongModel) add(envDefault);
+  for (const m of baseList) add(m);
   return ordered.slice(0, 5);
 }
 
@@ -234,21 +275,6 @@ function normalizePartsForEndpoint(parts, prompt, isVertex) {
 function buildEndpointsForKey(apiKey, modelId) {
   const m = encodeURIComponent(modelId);
   const k = encodeURIComponent(apiKey);
-  const isVertexKey = /^AQ\./.test(String(apiKey || '').trim());
-  if (isVertexKey) {
-    return [
-      {
-        name: 'aistudio-v1beta',
-        isVertex: false,
-        url: `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${k}`
-      },
-      {
-        name: 'vertex-v1',
-        isVertex: true,
-        url: `https://aiplatform.googleapis.com/v1/publishers/google/models/${m}:generateContent?key=${k}`
-      }
-    ];
-  }
   return [
     {
       name: 'aistudio-v1beta',
@@ -331,8 +357,8 @@ async function callGeminiOnce({ apiKey, modelId, prompt, parts, temperature }) {
   return last;
 }
 
-async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model }) {
-  const models = buildModelOrder(model);
+async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model, kind = 'general', strongModel = false }) {
+  const models = buildModelOrder(model, kind, strongModel);
   const count = apiKeys.length;
   const start = rrCounter++ % count;
 
@@ -455,7 +481,7 @@ export async function POST(request) {
       return jsonResponse({ ok: false, error: 'Dữ liệu yêu cầu không hợp lệ.' }, 400);
     }
 
-    // Nhánh 1: Lưu kết quả đã xác nhận đạt chuẩn (>= 90% / đã qua bài) vào bộ nhớ đệm dùng chung
+    // Nhánh 1: Lưu kết quả đã xác nhận đạt chuẩn 100% vào bộ nhớ đệm dùng chung
     if (body.action === 'save-cache') {
       const saved = await writeSharedCache({
         cacheKey: body.cacheKey,
@@ -467,6 +493,12 @@ export async function POST(request) {
         userToken
       });
       return jsonResponse({ ok: true, saved });
+    }
+
+    // Nhánh 1b: Hủy dữ liệu đệm nếu kết quả không đạt yêu cầu
+    if (body.action === 'invalidate-cache') {
+      const invalidated = await invalidateSharedCache(String(body.cacheKey || '').trim(), userToken);
+      return jsonResponse({ ok: true, invalidated });
     }
 
     const cacheKey = String(body.cacheKey || '').trim();
@@ -521,7 +553,9 @@ export async function POST(request) {
       prompt,
       parts,
       temperature: body.temperature,
-      model: body.model
+      model: body.model,
+      kind,
+      strongModel: Boolean(body.strongModel || skipCache)
     });
 
     if (!aiRes.ok) {

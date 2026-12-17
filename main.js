@@ -743,7 +743,7 @@ async function callCentralAiProxy(bodyPayload, timeoutMs = 65000) {
   return { ok: false, error: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.' };
 }
 
-async function handleGeminiGenerate({ model, prompt, parts, temperature = 0.2, cacheKey = '', kind = 'general', skipCache = false }) {
+async function handleGeminiGenerate({ model, prompt, parts, temperature = 0.2, cacheKey = '', kind = 'general', skipCache = false, strongModel = false }) {
   return await callCentralAiProxy({
     model: model || 'auto',
     prompt,
@@ -751,7 +751,8 @@ async function handleGeminiGenerate({ model, prompt, parts, temperature = 0.2, c
     temperature,
     cacheKey,
     kind,
-    skipCache: Boolean(skipCache)
+    skipCache: Boolean(skipCache),
+    strongModel: Boolean(strongModel)
   });
 }
 
@@ -1460,6 +1461,18 @@ ipcMain.handle('ai:save-cache', async (_event, payload) => {
       kind: String(payload.kind || 'quiz'),
       responseText: String(payload.responseText),
       usedModel: String(payload.usedModel || '')
+    },
+    15000
+  );
+});
+
+ipcMain.handle('ai:invalidate-cache', async (_event, cacheKey) => {
+  const key = String(cacheKey || '').trim();
+  if (!key) return { ok: false };
+  return await callCentralAiProxy(
+    {
+      action: 'invalidate-cache',
+      cacheKey: key
     },
     15000
   );

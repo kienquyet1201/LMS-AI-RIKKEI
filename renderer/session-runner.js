@@ -370,8 +370,54 @@
       };
     }
 
-    async _solveQuizAI(quizId, title, readingText, questions) {
+    _signatureOfAnswers(answers) {
+      const list = Array.isArray(answers) ? answers : [];
+      return list
+        .map((a) => {
+          const ids = Array.isArray(a?.selectedOptionIds) ? a.selectedOptionIds.map(String).join(',') : '';
+          const txt = String(a?.textAnswer || '').trim();
+          return `${String(a?.questionId || '')}=${ids}|${txt}`;
+        })
+        .sort()
+        .join(';');
+    }
+
+    _getFailedQuizSignatures(lessonId) {
+      try {
+        const raw = sessionStorage.getItem('rk_failed_quiz_sigs_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        return Array.isArray(map[lessonId]) ? map[lessonId] : [];
+      } catch (_) {
+        return [];
+      }
+    }
+
+    _recordFailedQuizSignature(lessonId, sig) {
+      if (!lessonId || !sig) return;
+      try {
+        const raw = sessionStorage.getItem('rk_failed_quiz_sigs_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        const arr = Array.isArray(map[lessonId]) ? map[lessonId] : [];
+        if (!arr.includes(sig)) arr.push(sig);
+        map[lessonId] = arr.slice(-5);
+        sessionStorage.setItem('rk_failed_quiz_sigs_v1', JSON.stringify(map));
+      } catch (_) {}
+    }
+
+    _clearFailedQuizSignatures(lessonId) {
+      if (!lessonId) return;
+      try {
+        const raw = sessionStorage.getItem('rk_failed_quiz_sigs_v1');
+        const map = raw ? JSON.parse(raw) : {};
+        delete map[lessonId];
+        sessionStorage.setItem('rk_failed_quiz_sigs_v1', JSON.stringify(map));
+      } catch (_) {}
+    }
+
+    async _solveQuizAI(quizId, title, readingText, questions, solveOpts = {}) {
       const ai = this.getAiConfig();
+      const skipCache = Boolean(solveOpts.skipCache);
+      const strongModel = Boolean(solveOpts.strongModel);
       const ORDERING_RE = /ORDER|SORT|ARRANGE|DRAG|SENTENCE|SEQUENCE|REORDER|PUT_IN_ORDER/i;
       const TEXT_RE = /FILL|BLANK|TEXT|SHORT_ANSWER|INPUT|ESSAY/i;
 
@@ -407,17 +453,20 @@
       const prompt = [
         'Bạn là chuyên gia giải trắc nghiệm (CNTT, lập trình, tiếng Nhật JLPT N5-N1, ngoại ngữ) trên Rikkei LMS.',
         'Phân tích kỹ từng câu (trace code hoặc phân tích ngữ pháp cho câu kéo thả sắp xếp thành câu) và chọn đáp án đúng nhất.',
+        strongModel
+          ? 'LƯU Ý QUAN TRỌNG: Lần giải trước chưa đạt điểm tối đa 100%. Hãy rà soát cực kỳ cẩn thận từng câu, kiểm tra kỹ các bẫy ngữ nghĩa, điều kiện biên, thứ tự thực thi và từ phủ định ("KHÔNG", "NGOẠI TRỪ", "SAI") để đạt CHÍNH XÁC 100%.'
+          : '',
         'Quy tắc theo dạng câu hỏi:',
         '1. SINGLE_CHOICE: "selectedOptionIds" chỉ chứa ĐÚNG 1 optionId.',
         '2. MULTIPLE_CHOICE: "selectedOptionIds" chứa tất cả optionId đúng.',
         '3. ORDERING_DRAG_DROP (Sắp xếp thành câu / kéo thả vào Ô 1, Ô 2, Ô 3, ...): ghép đầy đủ các mảnh thành câu hoàn chỉnh đúng ngữ pháp (chú ý chỗ trống ____ và trợ từ tiếng Nhật は/が/を/に/で/の, đuôi です/ます). Mảng "selectedOptionIds" PHẢI chứa TẤT CẢ optionId theo ĐÚNG THỨ TỰ từ Ô 1 -> Ô cuối.',
         '4. FILL_TEXT: trả về "textAnswer".',
-        '- Với mỗi câu, hãy ghi suy luận ngắn gọn vào "reason" TRƯỚC khi chốt "selectedOptionIds" để đảm bảo độ chính xác >= 90-100%.',
+        '- Với mỗi câu, hãy ghi suy luận ngắn gọn vào "reason" TRƯỚC khi chốt "selectedOptionIds" để đảm bảo độ chính xác 100%.',
         'Chỉ trả về JSON hợp lệ: {"answers":[{"questionId":"...","reason":"...","selectedOptionIds":["..."],"textAnswer":""}]}',
         `TIÊU ĐỀ: ${title}`,
         readingText ? `TÀI LIỆU:\n${readingText.slice(0, 12000)}` : '',
         `CÂU HỎI:\n${JSON.stringify(normQs.map(({ isOrdering, isText, ...rest }) => rest), null, 2)}`
-      ].join('\n');
+      ].filter(Boolean).join('\n');
 
       const cacheKey = await hashCacheKey(
         'quiz',
@@ -429,9 +478,11 @@
       const res = await this.api.generateGemini({
         model: ai.model || 'auto',
         prompt,
-        temperature: 0.0,
+        temperature: strongModel ? 0.15 : 0.0,
         cacheKey,
-        kind: 'quiz'
+        kind: 'quiz',
+        skipCache,
+        strongModel
       });
       if (!res.ok) throw new Error(res.error || 'Trợ lý AI gặp lỗi khi giải Quiz.');
       if (res.usedModel) this.onModelUsed(res.usedModel);
@@ -756,40 +807,98 @@
                 const qs = qData.questions || [];
                 const requiredPct = Math.max(90, Number(qData.passThreshold) || 90);
                 if (qs.length) {
-                  this.onLog('INFO', `Bước 4 (Quiz): Trợ lý AI đang giải ${qs.length} câu...`);
-                  const solved = await this._solveQuizAI(quizId, lesson.title, readingText, qs);
+                  const priorFailedSigs = this._getFailedQuizSignatures(lesson.id);
+                  const hadPriorFail = priorFailedSigs.length > 0;
+                  this.onLog(
+                    'INFO',
+                    hadPriorFail
+                      ? `Bước 4 (Quiz): Đang giải lại ${qs.length} câu bằng chế độ chính xác cao (bỏ qua dữ liệu cũ)...`
+                      : `Bước 4 (Quiz): Trợ lý AI đang giải ${qs.length} câu...`
+                  );
+
+                  let solved = await this._solveQuizAI(quizId, lesson.title, readingText, qs, {
+                    skipCache: hadPriorFail,
+                    strongModel: hadPriorFail
+                  });
                   if (solved.cached) {
                     this.onLog('OK', 'Bước 4 (Quiz): Đã lấy đáp án chuẩn từ dữ liệu dùng chung.');
                   }
-                  await this.delay(600);
-                  const subRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/quiz`, {
-                    answers: solved.answers
-                  });
-                  if (subRes.ok) {
-                    const rq = subRes.data?.data?.progress?.components?.quiz || subRes.data?.data || {};
-                    const rawScore = rq.score ?? rq.bestScore ?? null;
-                    let scorePct = rawScore !== null && rawScore !== undefined ? Number(rawScore) : NaN;
-                    if (!Number.isFinite(scorePct) && Number.isFinite(Number(rq.correctAnswersCount)) && Number(rq.totalQuestionsCount) > 0) {
-                      scorePct = Math.round((Number(rq.correctAnswersCount) / Number(rq.totalQuestionsCount)) * 100);
-                    }
-                    const passed = Number.isFinite(scorePct) ? scorePct >= requiredPct : Boolean(rq.done || rq.passed);
-                    if (passed) {
-                      this.onLog('OK', `Bước 4 (Quiz): ĐẠT ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} (>= ${requiredPct}%)`);
-                      if (!solved.cached && solved.rawText) {
-                        this.api.saveAiCache?.({
-                          cacheKey: solved.cacheKey,
-                          kind: 'quiz',
-                          responseText: solved.rawText,
-                          usedModel: solved.usedModel
-                        }).catch?.(() => {});
-                      }
-                    } else {
-                      hadError = true;
-                      this.onLog('ERR', `Bước 4 (Quiz): CHƯA ĐẠT — điểm ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} < ${requiredPct}% (cần >= ${requiredPct}% mới qua bài).`);
-                    }
-                  } else {
+
+                  let ansSig = this._signatureOfAnswers(solved.answers);
+                  if (priorFailedSigs.includes(ansSig) && solved.cached) {
+                    this.api.invalidateAiCache?.(solved.cacheKey).catch?.(() => {});
+                    this.onLog('INFO', 'Bước 4 (Quiz): Phát hiện dữ liệu đệm cũ chưa đạt — đang giải mới bằng AI chính xác cao...');
+                    solved = await this._solveQuizAI(quizId, lesson.title, readingText, qs, {
+                      skipCache: true,
+                      strongModel: true
+                    });
+                    ansSig = this._signatureOfAnswers(solved.answers);
+                  }
+
+                  if (priorFailedSigs.includes(ansSig)) {
                     hadError = true;
-                    this.onLog('ERR', `Bước 4 (Quiz): Gửi bài thất bại (mã ${subRes.status})`);
+                    this.onLog('ERR', 'Bước 4 (Quiz): Bộ đáp án trùng với lần chưa đạt trước đó — tự động dừng nộp để bảo vệ tài khoản.');
+                  } else {
+                    const submitAndCheck = async (attemptSolved, attemptSig) => {
+                      await this.delay(600);
+                      const subRes = await this.fetchApi('POST', `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/quiz`, {
+                        answers: attemptSolved.answers
+                      });
+                      if (!subRes.ok) {
+                        hadError = true;
+                        this.onLog('ERR', `Bước 4 (Quiz): Gửi bài thất bại (mã ${subRes.status})`);
+                        return { ok: false, passed: false, scorePct: NaN };
+                      }
+                      const rq = subRes.data?.data?.progress?.components?.quiz || subRes.data?.data || {};
+                      const rawScore = rq.score ?? rq.bestScore ?? null;
+                      let scorePct = rawScore !== null && rawScore !== undefined ? Number(rawScore) : NaN;
+                      if (!Number.isFinite(scorePct) && Number.isFinite(Number(rq.correctAnswersCount)) && Number(rq.totalQuestionsCount) > 0) {
+                        scorePct = Math.round((Number(rq.correctAnswersCount) / Number(rq.totalQuestionsCount)) * 100);
+                      }
+                      const passed = Number.isFinite(scorePct) ? scorePct >= requiredPct : Boolean(rq.done || rq.passed);
+                      if (passed) {
+                        this._clearFailedQuizSignatures(lesson.id);
+                        this.onLog('OK', `Bước 4 (Quiz): ĐẠT ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} (>= ${requiredPct}%)`);
+                        // Chỉ lưu vào dữ liệu dùng chung khi đạt tuyệt đối 100%
+                        const isPerfect = Number.isFinite(scorePct) ? scorePct >= 100 : false;
+                        if (isPerfect && !attemptSolved.cached && attemptSolved.rawText) {
+                          this.api.saveAiCache?.({
+                            cacheKey: attemptSolved.cacheKey,
+                            kind: 'quiz',
+                            responseText: attemptSolved.rawText,
+                            usedModel: attemptSolved.usedModel
+                          }).catch?.(() => {});
+                        }
+                      } else {
+                        this._recordFailedQuizSignature(lesson.id, attemptSig);
+                        this.onLog('ERR', `Bước 4 (Quiz): CHƯA ĐẠT — điểm ${Number.isFinite(scorePct) ? `${scorePct}%` : '?'} < ${requiredPct}% (cần >= ${requiredPct}% mới qua bài).`);
+                      }
+                      return { ok: true, passed, scorePct };
+                    };
+
+                    const firstOutcome = await submitAndCheck(solved, ansSig);
+                    if (firstOutcome.ok && !firstOutcome.passed) {
+                      // Nếu lần 1 lấy từ dữ liệu đệm mà chưa đạt -> tự xóa dữ liệu đệm hỏng và thử giải mới 1 lần duy nhất
+                      if (solved.cached) {
+                        this.api.invalidateAiCache?.(solved.cacheKey).catch?.(() => {});
+                        this.onLog('INFO', 'Bước 4 (Quiz): Đã hủy dữ liệu đệm chưa đạt — đang giải lại 1 lần bằng AI chính xác cao...');
+                        await this.delay(1800);
+                        const retrySolved = await this._solveQuizAI(quizId, lesson.title, readingText, qs, {
+                          skipCache: true,
+                          strongModel: true
+                        });
+                        const retrySig = this._signatureOfAnswers(retrySolved.answers);
+                        if (retrySig === ansSig || priorFailedSigs.includes(retrySig)) {
+                          hadError = true;
+                          this.onLog('ERR', 'Bước 4 (Quiz): Đáp án giải lại vẫn trùng bản cũ — dừng nộp để tránh lặp lỗi khóa tài khoản.');
+                        } else {
+                          const retryOutcome = await submitAndCheck(retrySolved, retrySig);
+                          if (!retryOutcome.passed) hadError = true;
+                        }
+                      } else {
+                        hadError = true;
+                      }
+                    }
                   }
                 }
               }

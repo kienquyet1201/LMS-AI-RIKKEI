@@ -965,10 +965,14 @@
     if (res.passed === false) {
       setPill(el.quizStatus, 'err', `Chưa đạt (${scoreText})`);
       log('ERR', `Class Quiz CHƯA ĐẠT (${scoreText} < 90%).`);
+      if (state.lastClassQuizSolve?.cached && state.lastClassQuizSolve?.cacheKey) {
+        api.invalidateAiCache?.(state.lastClassQuizSolve.cacheKey).catch?.(() => {});
+      }
     } else {
       setPill(el.quizStatus, 'ok', scoreText ? `ĐẠT (${scoreText})` : 'Đã nộp bài');
       log('OK', `Class Quiz ĐẠT!${scoreText ? ` Điểm: ${scoreText}` : ''}`);
-      if (state.lastClassQuizSolve && !state.lastClassQuizSolve.cached && state.lastClassQuizSolve.responseText) {
+      const isPerfect = Number.isFinite(Number(res.score)) && Number(res.score) >= 100;
+      if (isPerfect && state.lastClassQuizSolve && !state.lastClassQuizSolve.cached && state.lastClassQuizSolve.responseText) {
         api.saveAiCache?.({
           cacheKey: state.lastClassQuizSolve.cacheKey,
           kind: 'class-quiz',
