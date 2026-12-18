@@ -926,8 +926,31 @@
                 }
                 const rv = vRes.data?.data?.progress?.components?.video || vRes.data?.data?.components?.video || {};
                 (rv.correctQuestionIds || []).forEach((id) => correctSet.add(String(id)));
-                if (rv.done || correctSet.size >= vQs.length) {
-                  this.onLog('OK', `Bước 2 (Video): Hoàn tất 100% (${correctSet.size}/${vQs.length} câu).`);
+                if (rv.done) {
+                  this.onLog('OK', `Bước 2 (Video): Hoàn tất 100% (${correctSet.size}/${vQs.length} câu, server done=true).`);
+                  break;
+                }
+                if (correctSet.size >= vQs.length) {
+                  // Đã đúng hết câu hỏi trong video nhưng server chưa đánh dấu done -> gửi thêm 1 lượt chốt watchPercent=100
+                  const finalPayload = { watchPercent: 100, answers: [] };
+                  const dur = Number(lessonObj.video?.duration || lessonObj.video?.durationSeconds || 0);
+                  if (dur > 0) finalPayload.watchedSeconds = dur;
+                  const finalVRes = await this.fetchApi(
+                    'POST',
+                    `/v1/student/progress/lessons/${encodeURIComponent(lesson.id)}/video`,
+                    finalPayload
+                  );
+                  const frv = finalVRes.data?.data?.progress?.components?.video || finalVRes.data?.data?.components?.video || {};
+                  if (finalVRes.ok && frv.done) {
+                    this.onLog('OK', `Bước 2 (Video): Hoàn tất 100% (${correctSet.size}/${vQs.length} câu, server done=true).`);
+                  } else {
+                    hadError = true;
+                    const wp = frv.watchPercent ?? rv.watchPercent ?? 0;
+                    this.onLog(
+                      'ERR',
+                      `Bước 2 (Video): Đã đúng ${correctSet.size}/${vQs.length} câu nhưng server chưa xác nhận xong video (watchPercent=${wp}%, done=false).`
+                    );
+                  }
                   break;
                 }
                 await this.delay(1400);
@@ -1236,9 +1259,15 @@
             lessonCompleted = this._isProgressCompleted(pObj);
 
             const pendingParts = [];
-            if (pComps.video?.present === true && !pComps.video?.done) pendingParts.push('video');
-            if (pComps.reading?.present === true && !pComps.reading?.done) pendingParts.push('reading');
-            if (pComps.quiz?.present === true && !pComps.quiz?.done) pendingParts.push('quiz');
+            if (pComps.video && pComps.video.present !== false && !pComps.video.done) {
+              pendingParts.push(`video (${pComps.video.watchPercent ?? 0}%)`);
+            }
+            if (pComps.reading && pComps.reading.present !== false && !pComps.reading.done) {
+              pendingParts.push('reading');
+            }
+            if (pComps.quiz && pComps.quiz.present !== false && !pComps.quiz.done) {
+              pendingParts.push('quiz');
+            }
 
             if (!lessonCompleted && pendingParts.length === 0) {
               // Dự phòng nếu bài học cần gọi endpoint /complete riêng để chốt hoàn thành
@@ -1260,14 +1289,17 @@
 
             if (lessonCompleted) {
               lesson.isCompleted = true;
-              this.onLog('OK', 'Bước 5 (Xác nhận): Đã hoàn thành bài học — đang đồng bộ mở khóa tiếp theo...');
-            } else if (pendingParts.length > 0) {
+              this.onLog('OK', 'Bước 5 (Xác nhận): Đã hoàn thành bài học trên server — hãy F5 trang LMS để thấy cập nhật.');
+            } else {
               hadError = true;
-              this.onLog('ERR', `Bước 5 (Xác nhận): Bài học chưa hoàn thành trên server (chưa xong: ${pendingParts.join(', ')}).`);
+              const detail = pendingParts.length > 0
+                ? `chưa xong: ${pendingParts.join(', ')}`
+                : `status=${pObj.status || 'UNKNOWN'}`;
+              this.onLog('ERR', `Bước 5 (Xác nhận): Server báo bài học CHƯA hoàn thành (${detail}).`);
             }
           }
 
-          prevLessonJustCompleted = lessonCompleted || !hadError;
+          prevLessonJustCompleted = lessonCompleted;
 
           // Đồng bộ lại trạng thái khóa/mở khóa của các bài & session tiếp theo từ server
           if (courseId && prevLessonJustCompleted) {
