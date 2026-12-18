@@ -68,7 +68,7 @@ function getApiKeyPool() {
 
   const seen = new Set();
   const keys = [];
-  for (const part of rawList.split(/[\r\n,;]+/)) {
+  for (const part of rawList.split(/[\r\n,;\s]+/)) {
     const k = part.trim();
     if (k && !seen.has(k)) {
       seen.add(k);
@@ -377,9 +377,13 @@ async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model,
   let lastEndpoint = '';
   let allQuota = true;
 
-  for (const keyIdx of keyOrder) {
-    const apiKey = apiKeys[keyIdx];
-    for (const modelId of models) {
+  const badAuthKeys = new Set();
+
+  for (const modelId of models) {
+    let modelNotFound = false;
+    for (const keyIdx of keyOrder) {
+      if (badAuthKeys.has(keyIdx)) continue;
+      const apiKey = apiKeys[keyIdx];
       const res = await callGeminiOnce({ apiKey, modelId, prompt, parts, temperature });
       if (res.ok) {
         keyCooldown.delete(keyIdx);
@@ -395,23 +399,26 @@ async function generateWithKeyPool({ apiKeys, prompt, parts, temperature, model,
 
       if (res.kind === 'auth') {
         allQuota = false;
+        badAuthKeys.add(keyIdx);
         coolDownKey(keyIdx, 5 * 60 * 1000);
-        break;
+        continue;
       }
       if (res.kind === 'quota') {
-        coolDownKey(keyIdx, 60 * 1000);
-        if (count > 1) break;
+        coolDownKey(keyIdx, 25 * 1000);
+        // Thử key tiếp theo trên cùng model; nếu hết 4 key đều quota model này -> tự động chuyển model kế tiếp
         continue;
       }
       allQuota = false;
-      if (res.kind === 'not_found' || res.kind === 'empty') {
-        continue;
+      if (res.kind === 'not_found') {
+        modelNotFound = true;
+        break;
       }
-      if (res.status >= 500 || res.kind === 'network') {
+      if (res.kind === 'empty' || res.status >= 500 || res.kind === 'network') {
         continue;
       }
       break;
     }
+    if (modelNotFound) continue;
   }
 
   return {
