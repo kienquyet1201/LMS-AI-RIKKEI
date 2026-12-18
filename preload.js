@@ -44,5 +44,6 @@ contextBridge.exposeInMainWorld('RikkeiDesktopAPI', {
     ipcRenderer.invoke('gemini:list-models', { apiKey, forceRefresh }),
   generateGemini: (payload) => ipcRenderer.invoke('gemini:generate', payload),
   saveAiCache: (payload) => ipcRenderer.invoke('ai:save-cache', payload),
-  invalidateAiCache: (cacheKey) => ipcRenderer.invoke('ai:invalidate-cache', cacheKey)
+  invalidateAiCache: (cacheKey) => ipcRenderer.invoke('ai:invalidate-cache', cacheKey),
+  openExternal: (url) => ipcRenderer.invoke('shell:open-external', url)
 });

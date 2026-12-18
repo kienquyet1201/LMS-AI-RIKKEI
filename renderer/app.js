@@ -51,6 +51,7 @@
     updateManifestUrl: document.getElementById('update-manifest-url'),
     userStrip: document.getElementById('user-strip'),
     userDisplayName: document.getElementById('user-display-name'),
+    btnFeedback: document.getElementById('btn-feedback'),
     btnLogout: document.getElementById('btn-logout'),
     authOverlay: document.getElementById('auth-overlay'),
     authTabLogin: document.getElementById('auth-tab-login'),
@@ -1127,6 +1128,7 @@
   const applyLoggedInUser = (user) => {
     if (user) {
       el.authOverlay.hidden = true;
+      currentLoggedInUser = user;
       el.userStrip.hidden = false;
       el.userDisplayName.textContent = user.fullName || user.email || 'User';
       if (typeof user.notes === 'string' && user.notes.trim() && !el.notesEditor.value.trim()) {
@@ -1214,7 +1216,29 @@
     }
   });
 
+  let currentLoggedInUser = null;
+  if (el.btnFeedback) {
+    el.btnFeedback.addEventListener('click', async () => {
+      const params = new URLSearchParams({ feedback: '1' });
+      const u = currentLoggedInUser || {};
+      if (u.fullName) params.set('name', u.fullName);
+      if (u.email) params.set('email', u.email);
+      try {
+        const ver = await api.getAppVersion?.();
+        if (ver) params.set('ver', String(ver));
+      } catch (_) {}
+      const targetUrl = `https://rikkei-lms-ai-portal.vercel.app/?${params.toString()}#feedback-section`;
+      if (typeof api.openExternal === 'function') {
+        await api.openExternal(targetUrl);
+      } else {
+        window.open(targetUrl, '_blank', 'noopener');
+      }
+      log('INFO', 'Đã mở trang Đóng góp ý kiến trên trình duyệt.');
+    });
+  }
+
   el.btnLogout.addEventListener('click', async () => {
+    currentLoggedInUser = null;
     await api.authLogout();
     applyLoggedInUser(null);
     log('INFO', 'Đã đăng xuất tài khoản.');

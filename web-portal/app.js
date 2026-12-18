@@ -44,7 +44,16 @@
     memberEmail: document.getElementById('member-email'),
     btnLogout: document.getElementById('btn-logout'),
     memberNotes: document.getElementById('member-notes'),
-    notesSaveStatus: document.getElementById('notes-save-status')
+    notesSaveStatus: document.getElementById('notes-save-status'),
+    feedbackCard: document.getElementById('feedback-card'),
+    feedbackForm: document.getElementById('feedback-form'),
+    fbName: document.getElementById('fb-name'),
+    fbEmail: document.getElementById('fb-email'),
+    fbCategory: document.getElementById('fb-category'),
+    fbMessage: document.getElementById('fb-message'),
+    fbWebsite: document.getElementById('fb-website'),
+    fbAlert: document.getElementById('fb-alert'),
+    btnSubmitFeedback: document.getElementById('btn-submit-feedback')
   };
 
   function normalizeSupabaseUrl(raw) {
@@ -128,6 +137,8 @@
       el.memberEmail.textContent = user.email || '';
       el.memberAvatar.textContent = getInitials(user.fullName || user.email);
       el.memberNotes.value = user.notes || '';
+      if (el.fbName && !el.fbName.value.trim()) el.fbName.value = user.fullName || '';
+      if (el.fbEmail && !el.fbEmail.value.trim()) el.fbEmail.value = user.email || '';
     } else {
       el.memberView.hidden = true;
       el.guestView.hidden = false;
@@ -422,6 +433,89 @@
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem(THEME_KEY, next);
   });
+
+  // Feedback form & deep-link (?feedback=1)
+  const showFbAlert = (type, text, mailtoUrl = '') => {
+    if (!el.fbAlert) return;
+    if (!text) {
+      el.fbAlert.hidden = true;
+      return;
+    }
+    el.fbAlert.hidden = false;
+    el.fbAlert.className = `alert ${type === 'ok' ? 'is-ok' : 'is-err'}`;
+    el.fbAlert.textContent = text;
+    if (mailtoUrl) {
+      const a = document.createElement('a');
+      a.href = mailtoUrl;
+      a.textContent = ' Mở Gmail gửi ngay →';
+      a.style.fontWeight = '700';
+      el.fbAlert.appendChild(a);
+    }
+  };
+
+  let appVersionFromQuery = '';
+  try {
+    const qp = new URLSearchParams(window.location.search);
+    if (qp.get('name') && el.fbName) el.fbName.value = qp.get('name');
+    if (qp.get('email') && el.fbEmail) el.fbEmail.value = qp.get('email');
+    if (qp.get('ver')) appVersionFromQuery = qp.get('ver');
+    if (qp.get('feedback') === '1' || window.location.hash === '#feedback-section') {
+      setTimeout(() => {
+        const sec = document.getElementById('feedback-section');
+        if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (el.feedbackCard) {
+          el.feedbackCard.classList.add('is-highlighted');
+          setTimeout(() => el.feedbackCard.classList.remove('is-highlighted'), 2800);
+        }
+        if (el.fbMessage) el.fbMessage.focus({ preventScroll: true });
+      }, 220);
+    }
+  } catch (_) {}
+
+  if (el.feedbackForm) {
+    el.feedbackForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      showFbAlert('', '');
+      const message = String(el.fbMessage.value || '').trim();
+      if (message.length < 5) {
+        showFbAlert('err', 'Vui lòng nhập nội dung góp ý (tối thiểu 5 ký tự).');
+        return;
+      }
+
+      el.btnSubmitFeedback.disabled = true;
+      const oldText = el.btnSubmitFeedback.textContent;
+      el.btnSubmitFeedback.textContent = 'Đang gửi đóng góp...';
+      try {
+        const res = await fetchJson('/api/feedback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            name: String(el.fbName?.value || '').trim(),
+            email: String(el.fbEmail?.value || '').trim(),
+            category: String(el.fbCategory?.value || 'Đóng góp chung'),
+            message,
+            appVersion: appVersionFromQuery || (el.navVerPill?.textContent || '').trim(),
+            website: String(el.fbWebsite?.value || '')
+          })
+        });
+        if (!res.ok || !res.data?.ok) {
+          showFbAlert(
+            'err',
+            res.data?.error || 'Không thể gửi đóng góp lúc này. Vui lòng thử lại.',
+            res.data?.mailtoUrl || ''
+          );
+          return;
+        }
+        showFbAlert('ok', res.data.message || 'Đã gửi đóng góp ý kiến thành công! Cảm ơn bạn.');
+        el.fbMessage.value = '';
+      } catch (_) {
+        showFbAlert('err', 'Mất kết nối mạng khi gửi góp ý. Vui lòng thử lại.');
+      } finally {
+        el.btnSubmitFeedback.disabled = false;
+        el.btnSubmitFeedback.textContent = oldText;
+      }
+    });
+  }
 
   // Init
   if (CFG.supabaseUrl && CFG.supabasePublishableKey) {

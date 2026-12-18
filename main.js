@@ -1517,6 +1517,18 @@ ipcMain.handle('chrome:bridge-cmd', (_event, { tabId, cmd, data }) => {
 ipcMain.handle('bridge:setup', (_event, opts = {}) =>
   exportBridgeExtensionToDisk(opts.openFolder !== false)
 );
+ipcMain.handle('shell:open-external', async (_event, rawUrl) => {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+      return { ok: false, error: 'URL không hợp lệ.' };
+    }
+    await shell.openExternal(u.toString());
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err?.message || 'Không mở được liên kết.' };
+  }
+});
 
 ipcMain.handle('update:check', (_event, overrideUrl) => checkForAppUpdate(overrideUrl));
 ipcMain.handle('update:install', () => downloadAndInstallUpdate());

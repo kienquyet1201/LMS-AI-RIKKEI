@@ -20,6 +20,7 @@
         <a href="#auth-section">Tài khoản</a>
         <a href="#guide-section">Hướng dẫn cài đặt</a>
         <a href="#features-section">Tính năng</a>
+        <a href="#feedback-section">Đóng góp ý kiến</a>
         <a href="#faq-section">Hỏi đáp</a>
       </nav>
       <div class="nav-actions">
@@ -49,6 +50,9 @@
             </a>
             <a href="#guide-section" class="btn btn-secondary btn-lg">
               Xem hướng dẫn cài đặt
+            </a>
+            <a href="#feedback-section" class="btn btn-ghost btn-lg">
+              💬 Đóng góp ý kiến
             </a>
           </div>
 
@@ -213,6 +217,54 @@
       </div>
     </section>
 
+    <!-- Feedback Section -->
+    <section class="section section-alt" id="feedback-section">
+      <div class="container">
+        <div class="section-head">
+          <h2>💬 Đóng góp ý kiến &amp; Báo lỗi</h2>
+          <p>Mọi góp ý về tính năng mới, lỗi phát sinh hay trải nghiệm sử dụng sẽ được gửi trực tiếp về hộp thư phát triển (<b>27NETTEAMxBI</b>).</p>
+        </div>
+
+        <div class="feedback-card" id="feedback-card">
+          <form id="feedback-form" class="form-stack">
+            <div class="feedback-grid">
+              <div class="field">
+                <label for="fb-name">Họ và tên</label>
+                <input id="fb-name" class="input" type="text" placeholder="Nguyễn Văn A" autocomplete="name" />
+              </div>
+              <div class="field">
+                <label for="fb-email">Email liên hệ</label>
+                <input id="fb-email" class="input" type="email" placeholder="ban@example.com" autocomplete="email" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="fb-category">Loại đóng góp</label>
+              <select id="fb-category" class="input">
+                <option value="Đề xuất tính năng mới">✨ Đề xuất tính năng mới</option>
+                <option value="Báo lỗi (Bug)">🐞 Báo lỗi (Bug)</option>
+                <option value="Cải thiện giao diện / trải nghiệm">🎨 Cải thiện giao diện / trải nghiệm</option>
+                <option value="Khác">💬 Khác</option>
+              </select>
+            </div>
+
+            <div class="field">
+              <label for="fb-message">Nội dung chi tiết <span style="color:var(--err);">*</span></label>
+              <textarea id="fb-message" class="textarea" rows="5" required minlength="5" placeholder="Mô tả chi tiết ý kiến đóng góp hoặc lỗi bạn gặp phải..."></textarea>
+            </div>
+
+            <input id="fb-website" type="text" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px;opacity:0;" aria-hidden="true" />
+
+            <div id="fb-alert" class="alert" hidden></div>
+
+            <button id="btn-submit-feedback" class="btn btn-primary btn-lg" type="submit" style="width:100%;">
+              Gửi đóng góp ý kiến
+            </button>
+          </form>
+        </div>
+      </div>
+    </section>
+
     <!-- FAQ -->
     <section class="section" id="faq-section">
       <div class="container">
@@ -244,7 +296,7 @@
     </div>
   </footer>
 
-  <script src="config.js?v=182"></script>
-  <script src="app.js?v=182"></script>
+  <script src="config.js?v=184"></script>
+  <script src="app.js?v=184"></script>
 </body>
 </html>
