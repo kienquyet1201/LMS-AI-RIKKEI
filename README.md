@@ -1,2 +1,4 @@
-# LMS-AI-RIKKEI
-Kênh phát hành bộ cài đặt chính thức Rikkei LMS AI (by 27NETTEAMxBI)
+# Rikkei LMS AI — by 27NETTEAMxBI
+
+Trang chủ tải bộ cài đặt và cập nhật chính thức:
+https://rikkei-lms-ai-portal.vercel.app
